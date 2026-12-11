@@ -1,0 +1,17 @@
+[package]
+name = "pili_app"
+version.workspace = true
+edition.workspace = true
+description = "PiliNara Windows Native Client — Miuix Design Language powered by Rust & GPUI"
+
+[dependencies]
+gpui = "0.2.2"
+pili_bili = { path = "../pili_bili" }
+pili_core = { path = "../pili_core" }
+pili_mpv = { path = "../pili_mpv" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+smallvec = "1.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+parking_lot = "0.12"

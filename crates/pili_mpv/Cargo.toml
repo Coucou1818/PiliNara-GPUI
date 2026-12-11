@@ -1,0 +1,10 @@
+[package]
+name = "pili_mpv"
+version.workspace = true
+edition.workspace = true
+description = "Safe Rust libmpv-2.dll wrapper with SW render context, @pilinara_norm audio normalization, and alimiter 400% volume boost"
+
+[dependencies]
+libloading = "0.8"
+parking_lot = "0.12"
+image = { version = "0.25", default-features = false }

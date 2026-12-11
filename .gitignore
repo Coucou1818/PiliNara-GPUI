@@ -1,0 +1,7 @@
+/target/
+/dist/
+/assets/*.dll
+*.pdb
+*.log
+.DS_Store
+Thumbs.db
