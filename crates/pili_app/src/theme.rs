@@ -150,6 +150,44 @@ pub struct PersistedSettings {
     pub liquid_tint: bool,
     #[serde(default = "default_up_panel_pos")]
     pub dynamic_up_panel_pos: UpPanelPosition,
+    // M4 Playback & Codec & HDR preferences
+    #[serde(default = "default_hwdec")]
+    pub hwdec_mode: String,
+    #[serde(default = "default_qn")]
+    pub preferred_qn: u32,
+    #[serde(default = "default_codec")]
+    pub preferred_codec: String,
+    #[serde(default = "default_tonemap")]
+    pub hdr_tonemap: String,
+    #[serde(default = "default_true")]
+    pub enable_sponsorblock: bool,
+    #[serde(default = "default_true")]
+    pub sponsorblock_auto_skip: bool,
+    #[serde(default = "default_true")]
+    pub auto_resume_history: bool,
+    // M4 Danmaku & WebMask granular preferences
+    #[serde(default = "default_true")]
+    pub enable_webmask: bool,
+    #[serde(default = "default_one")]
+    pub danmaku_font_scale: f32,
+    #[serde(default = "default_dm_opacity")]
+    pub danmaku_opacity: f32,
+    #[serde(default = "default_one")]
+    pub danmaku_speed: f32,
+    #[serde(default = "default_dm_area")]
+    pub danmaku_area: f32,
+    #[serde(default = "default_true")]
+    pub danmaku_show_scroll: bool,
+    #[serde(default = "default_true")]
+    pub danmaku_show_top: bool,
+    #[serde(default = "default_true")]
+    pub danmaku_show_bottom: bool,
+    #[serde(default = "default_true")]
+    pub danmaku_show_color: bool,
+    #[serde(default)]
+    pub danmaku_block_keywords: Vec<String>,
+    #[serde(default)]
+    pub blocked_ups: Vec<String>,
 }
 
 fn default_true() -> bool {
@@ -170,6 +208,27 @@ fn default_norm_mode() -> String {
 fn default_up_panel_pos() -> UpPanelPosition {
     UpPanelPosition::Top
 }
+fn default_hwdec() -> String {
+    "d3d11va-copy".into()
+}
+fn default_qn() -> u32 {
+    120
+}
+fn default_codec() -> String {
+    "HEVC".into()
+}
+fn default_tonemap() -> String {
+    "bt.2390".into()
+}
+fn default_one() -> f32 {
+    1.0
+}
+fn default_dm_opacity() -> f32 {
+    0.95
+}
+fn default_dm_area() -> f32 {
+    0.65
+}
 
 impl Default for PersistedSettings {
     fn default() -> Self {
@@ -184,6 +243,24 @@ impl Default for PersistedSettings {
             norm_mode: "dynaudnorm_boost".into(),
             liquid_tint: true,
             dynamic_up_panel_pos: UpPanelPosition::Top,
+            hwdec_mode: "d3d11va-copy".into(),
+            preferred_qn: 120,
+            preferred_codec: "HEVC".into(),
+            hdr_tonemap: "bt.2390".into(),
+            enable_sponsorblock: true,
+            sponsorblock_auto_skip: true,
+            auto_resume_history: true,
+            enable_webmask: true,
+            danmaku_font_scale: 1.0,
+            danmaku_opacity: 0.95,
+            danmaku_speed: 1.0,
+            danmaku_area: 0.65,
+            danmaku_show_scroll: true,
+            danmaku_show_top: true,
+            danmaku_show_bottom: true,
+            danmaku_show_color: true,
+            danmaku_block_keywords: Vec::new(),
+            blocked_ups: Vec::new(),
         }
     }
 }
