@@ -3,7 +3,11 @@ use gpui::*;
 use pili_mpv::AudioNormMode;
 
 use crate::components::miuix::{miuix_card, miuix_switch_animated};
-use crate::state::{PiliApp, SettingsCategory};
+use crate::pages::settings_extra::{
+    render_about_settings, render_cache_settings, render_danmaku_settings_full,
+    render_playback_settings,
+};
+use crate::state::{InputTarget, PiliApp, SettingsCategory};
 use crate::theme::{MiuixTheme, ThemeAccent, UpPanelPosition};
 
 /// Settings Center & Rust Acceleration Core Dashboard (1:1 match to Mockup 1).
@@ -50,23 +54,91 @@ pub fn render_settings_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                         .text_color(t.text_primary)
                         .child("设置"),
                 )
-                // Search settings box
-                .child(
+                // Live Interactive Settings Search Box (Native Windows IME!)
+                .child({
+                    let focused = app.input_target == InputTarget::SettingsSearch;
+                    let draft = app.settings_search.clone();
+                    let marked = app.settings_search_marked.clone();
+                    let has_text = !draft.is_empty() || !marked.is_empty();
+                    let entity = cx.entity();
+                    let focus_handle = app.focus_handle.clone();
                     div()
+                        .id("settings-search-box")
+                        .relative()
                         .h(px(34.0))
                         .px(px(10.0))
                         .rounded(px(10.0))
                         .bg(t.bg_card)
                         .border_1()
-                        .border_color(t.border_subtle)
+                        .border_color(if focused {
+                            t.accent_blue
+                        } else {
+                            t.border_subtle
+                        })
                         .flex()
                         .items_center()
-                        .gap(px(7.0))
-                        .text_size(px(12.0))
-                        .text_color(t.text_muted)
-                        .child("🔍")
-                        .child("搜索设置..."),
-                )
+                        .justify_between()
+                        .gap(px(6.0))
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.input_target = InputTarget::SettingsSearch;
+                            window.focus(&this.focus_handle);
+                            cx.notify();
+                        }))
+                        .when(focused, |d| {
+                            d.child(div().absolute().inset_0().child(canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, cx| {
+                                    window.handle_input(
+                                        &focus_handle,
+                                        ElementInputHandler::new(bounds, entity.clone()),
+                                        cx,
+                                    );
+                                },
+                            )))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .text_size(px(12.0))
+                                .child("🔍")
+                                .child(if has_text {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .text_color(t.text_primary)
+                                        .child(draft)
+                                        .when(!marked.is_empty(), |m| {
+                                            m.child(div().text_color(t.accent_cyan).child(marked))
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .text_color(t.text_muted)
+                                        .child("搜索设置...")
+                                        .into_any_element()
+                                }),
+                        )
+                        .when(has_text, |d| {
+                            d.child(
+                                div()
+                                    .id("settings-search-clear")
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_muted)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings_search.clear();
+                                        this.settings_search_marked.clear();
+                                        cx.notify();
+                                    }))
+                                    .child("×"),
+                            )
+                        })
+                })
                 .child(
                     div()
                         .flex()
@@ -131,12 +203,37 @@ pub fn render_settings_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                 .flex()
                 .flex_col()
                 .gap(px(16.0))
-                .child(match app.settings_cat {
-                    SettingsCategory::RustCore => render_rust_core_settings(app, cx).into_any_element(),
-                    SettingsCategory::AudioEngine => render_audio_settings(app, cx).into_any_element(),
-                    SettingsCategory::Appearance => render_appearance_settings(app, cx).into_any_element(),
-                    SettingsCategory::DanmakuMask => render_danmaku_settings(app, cx).into_any_element(),
-                    _ => render_rust_core_settings(app, cx).into_any_element(),
+                .child({
+                    let sq = format!("{}{}", app.settings_search, app.settings_search_marked)
+                        .trim()
+                        .to_lowercase();
+                    if !sq.is_empty() {
+                        render_settings_search_results(app, &sq, cx).into_any_element()
+                    } else {
+                        match app.settings_cat {
+                            SettingsCategory::Appearance => {
+                                render_appearance_settings(app, cx).into_any_element()
+                            }
+                            SettingsCategory::Playback => {
+                                render_playback_settings(app, cx).into_any_element()
+                            }
+                            SettingsCategory::AudioEngine => {
+                                render_audio_settings(app, cx).into_any_element()
+                            }
+                            SettingsCategory::RustCore => {
+                                render_rust_core_settings(app, cx).into_any_element()
+                            }
+                            SettingsCategory::DanmakuMask => {
+                                render_danmaku_settings_full(app, cx).into_any_element()
+                            }
+                            SettingsCategory::CacheExport => {
+                                render_cache_settings(app, cx).into_any_element()
+                            }
+                            SettingsCategory::About => {
+                                render_about_settings(app, cx).into_any_element()
+                            }
+                        }
+                    }
                 }),
         )
 }
@@ -952,39 +1049,141 @@ fn render_appearance_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                     }),
                 )),
         )
+        // Blocked UP Management Card (if user blocked any UP via right-click context menu!)
+        .when(!app.blocked_ups.is_empty(), |d| {
+            d.child(
+                miuix_card(t)
+                    .p(px(18.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .text_size(px(14.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.text_primary)
+                            .child(format!("已屏蔽 UP 主（{} 位 · 点击解除）", app.blocked_ups.len())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(8.0))
+                            .children(app.blocked_ups.iter().enumerate().map(|(i, name)| {
+                                div()
+                                    .id(SharedString::from(format!("unblock-up-{i}")))
+                                    .px(px(10.0))
+                                    .py(px(5.0))
+                                    .rounded(px(10.0))
+                                    .bg(t.bg_elevated)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .hover(|s| s.border_color(t.accent_blue))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(12.0))
+                                    .text_color(t.text_primary)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.unblock_up_name(i, cx);
+                                    }))
+                                    .child(name.clone())
+                                    .child(div().text_color(t.accent_pink).child("×"))
+                            })),
+                    ),
+            )
+        })
 }
 
-fn render_danmaku_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+fn render_settings_search_results(
+    app: &PiliApp,
+    query: &str,
+    cx: &mut Context<PiliApp>,
+) -> impl IntoElement {
     let t = &app.theme;
+    let index: [(&'static str, &'static str, SettingsCategory); 16] = [
+        ("主题选色 / 12 款配色 / 液态微染色 / 深色模式", "外观与主题", SettingsCategory::Appearance),
+        ("动态页 UP 主选择栏位置（上方/左侧/右侧）", "外观与主题", SettingsCategory::Appearance),
+        ("已屏蔽 UP 主列表管理", "外观与主题", SettingsCategory::Appearance),
+        ("硬件解码模式（D3D11VA / D3D12VA / Auto / 软解）", "播放与画质", SettingsCategory::Playback),
+        ("默认清晰度上限偏好（4K / 杜比视界 / HDR / 1080P60）", "播放与画质", SettingsCategory::Playback),
+        ("优先视频编码格式（HEVC / AV1 / AVC）", "播放与画质", SettingsCategory::Playback),
+        ("HDR / 杜比视界 libplacebo 色调映射曲线（BT.2390 / Hable）", "播放与画质", SettingsCategory::Playback),
+        ("BiliSponsorBlock 空降助手与自动跳过恰饭片段", "播放与画质", SettingsCategory::Playback),
+        ("观看历史自动断点续播", "播放与画质", SettingsCategory::Playback),
+        ("音量均衡预设（动态响度增强 / dynaudnorm / loudnorm）与增益", "音频引擎", SettingsCategory::AudioEngine),
+        ("Rust 多 CDN 并发拉流代理与边缘测速优选", "Rust 加速核心", SettingsCategory::RustCore),
+        ("Rust Pakku 重复弹幕合并与 WebMask 人像防挡", "弹幕与防挡", SettingsCategory::DanmakuMask),
+        ("弹幕字号 / 透明度 / 速度 / 显示区域 / 屏蔽关键词", "弹幕与防挡", SettingsCategory::DanmakuMask),
+        ("清理封面缓存 / 临时下载分片 / 打开 MP4 导出文件夹", "缓存与导出", SettingsCategory::CacheExport),
+        ("键盘快捷键速查表（长按倍速 / 空降 / 迷你小窗）", "关于", SettingsCategory::About),
+        ("检查 GitHub 最新版本更新", "关于", SettingsCategory::About),
+    ];
+
+    let matches: Vec<_> = index
+        .into_iter()
+        .filter(|(title, cat_name, _)| {
+            title.to_lowercase().contains(query) || cat_name.to_lowercase().contains(query)
+        })
+        .collect();
+
     div()
         .max_w(px(860.0))
         .flex()
         .flex_col()
-        .gap(px(16.0))
+        .gap(px(12.0))
         .child(
             div()
-                .text_size(px(24.0))
+                .text_size(px(20.0))
                 .font_weight(FontWeight::BOLD)
                 .text_color(t.text_primary)
-                .child("弹幕引擎与 Pakku 合并"),
+                .child(format!("🔍 设置搜索结果：「{query}」（{} 项）", matches.len())),
         )
-        .child(
+        .when(matches.is_empty(), |d| {
+            d.child(
+                miuix_card(t)
+                    .p(px(18.0))
+                    .text_size(px(13.0))
+                    .text_color(t.text_muted)
+                    .child("未匹配到相关设置项，试试搜索「硬解」「空降」「弹幕」「主题」「缓存」「快捷键」"),
+            )
+        })
+        .children(matches.into_iter().enumerate().map(|(i, (title, cat_name, cat))| {
             miuix_card(t)
-                .p(px(18.0))
+                .id(SharedString::from(format!("set-sr-{i}")))
+                .px(px(16.0))
+                .py(px(12.0))
+                .hover(|s| s.bg(t.bg_card_hover).border_color(t.accent_blue))
                 .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .child(pref_switch_row(
-                    "sw-danmaku-mask",
-                    "🛡",
-                    "Rust Pakku 重复弹幕智能合并",
-                    "自动合并 20 秒内相似刷屏弹幕（例如「加油 ×18」），并分配独立无重叠 60fps 轨道",
-                    app.anims
-                        .switch_val("sw-danmaku-mask", app.rust_core.enable_danmaku_mask),
-                    t,
-                    cx.listener(|this, _, _, cx| this.toggle_danmaku_merge(cx)),
-                )),
-        )
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.settings_cat = cat;
+                    this.settings_search.clear();
+                    this.settings_search_marked.clear();
+                    this.input_target = InputTarget::None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(t.text_primary)
+                        .child(title),
+                )
+                .child(
+                    div()
+                        .px(px(9.0))
+                        .py(px(3.0))
+                        .rounded(px(8.0))
+                        .bg(t.accent_blue_soft)
+                        .text_size(px(11.0))
+                        .text_color(t.accent_blue)
+                        .child(format!("{cat_name} ›")),
+                )
+        }))
 }
 
 fn stat_tile(

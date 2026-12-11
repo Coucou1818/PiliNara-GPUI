@@ -1,6 +1,9 @@
 pub mod download;
 pub mod dynamic;
 pub mod home;
+pub mod library;
 pub mod live;
 pub mod player;
 pub mod settings;
+pub mod settings_extra;
+pub mod space;

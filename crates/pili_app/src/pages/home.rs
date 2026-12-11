@@ -6,9 +6,14 @@ use crate::components::miuix::{glass_pill, miuix_card};
 use crate::covers::generate_cover;
 use crate::state::{FeedSource, PiliApp, Route};
 
-/// Home / Popular / Search Feed Page (1:1 match to Mockup 4 + live Bilibili feeds & covers).
-pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+/// Home / Popular / Search / Bangumi Feed Page (Adaptive Columns + 180ms Fade-in + Right-Click Context Menu + Direct PGC Bangumi).
+pub fn render_home_page(
+    app: &PiliApp,
+    window: &Window,
+    cx: &mut Context<PiliApp>,
+) -> impl IntoElement {
     let t = &app.theme;
+    let cols = app.adaptive_grid_cols(window, false);
     let categories = [
         "全部", "科技", "动画", "音乐", "游戏", "影视", "生活", "数码", "鬼畜",
     ];
@@ -26,7 +31,7 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
         )),
         Route::Bangumi => Some((
             "番剧与国创热播榜",
-            "实时同步 B 站近三日热门番剧排行，点击任意海报一键检索播放",
+            "实时同步 B 站近三日热门番剧排行，点击任意海报直接打开正片选集与追番",
         )),
         _ => None,
     };
@@ -323,7 +328,8 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                             .get(&item.cover)
                             .cloned()
                             .unwrap_or_else(|| generate_cover(idx % 8, 240, 320));
-                        let search_title = item.title.clone();
+                        let alpha = app.cover_alpha(&item.cover);
+                        let season_id = item.season_id;
                         miuix_card(t)
                             .id(SharedString::from(format!("bangumi-card-{idx}")))
                             .p(px(10.0))
@@ -333,7 +339,7 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                             .cursor_pointer()
                             .hover(|s| s.bg(t.bg_card_hover).border_color(t.border_glass))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.submit_search(search_title.clone(), cx);
+                                this.open_bangumi_detail(season_id, cx);
                             }))
                             .child(
                                 div()
@@ -343,7 +349,13 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                                     .rounded(px(13.0))
                                     .overflow_hidden()
                                     .bg(t.bg_elevated)
-                                    .child(img(cover).w_full().h_full().object_fit(ObjectFit::Cover))
+                                    .child(
+                                        img(cover)
+                                            .w_full()
+                                            .h_full()
+                                            .opacity(alpha)
+                                            .object_fit(ObjectFit::Cover),
+                                    )
                                     .child(
                                         div()
                                             .absolute()
@@ -392,18 +404,25 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                     })),
             )
         })
-        // Responsive 4-column Miuix Video Card Grid (real Bilibili covers & metadata!)
+        // Responsive Adaptive 3/4/5-column Miuix Video Card Grid (180ms cover fade-in + right-click context menu!)
         .when(app.route != Route::Bangumi, |d| {
             d.child(
                 div()
                     .w_full()
                     .grid()
-                    .grid_cols(4)
+                    .grid_cols(cols)
                     .gap(px(16.0))
                     .children(app.cards.iter().enumerate().map(|(idx, card)| {
                         let cover = app.resolve_cover(card);
+                        let alpha = app.cover_alpha(&card.cover_url);
+                        let bvid_ctx = card.bvid.clone();
+                        let aid = card.aid;
+                        let cid = card.cid;
                         let title = card.title.clone();
+                        let title_ctx = card.title.clone();
                         let up_name = card.up_name.clone();
+                        let up_ctx = card.up_name.clone();
+                        let up_mid = card.up_mid;
                         let views_text = card.views_text.clone();
                         let date_text = card.date_text.clone();
                         let duration_text = card.duration_text.clone();
@@ -417,10 +436,27 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                             .gap(px(10.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(t.bg_card_hover).border_color(t.border_glass))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_card_context_menu(
+                                        ev.position.x.into(),
+                                        ev.position.y.into(),
+                                        bvid_ctx.clone(),
+                                        aid,
+                                        cid,
+                                        title_ctx.clone(),
+                                        up_ctx.clone(),
+                                        up_mid,
+                                        cx,
+                                    );
+                                }),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_video_card(idx, cx);
                             }))
-                            // 16:10 Squircle cover thumbnail + frosted duration & badge pills
+                            // 16:10 Squircle cover thumbnail + 180ms fade-in + frosted duration & badge pills
                             .child(
                                 div()
                                     .relative()
@@ -433,6 +469,7 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                                         img(cover)
                                             .w_full()
                                             .h_full()
+                                            .opacity(alpha)
                                             .object_fit(ObjectFit::Cover),
                                     )
                                     .child(
@@ -462,7 +499,7 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                                     .text_color(t.text_primary)
                                     .child(title),
                             )
-                            // Creator + views + date row
+                            // Creator (clickable -> UP Space!) + views + date row
                             .child(
                                 div()
                                     .px(px(2.0))
@@ -473,7 +510,21 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                                     .gap(px(6.0))
                                     .text_size(px(11.5))
                                     .text_color(t.text_muted)
-                                    .child(up_name)
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("home-up-{idx}")))
+                                            .hover(|s| s.text_color(t.accent_blue))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if up_mid > 0 {
+                                                    this.open_up_space(up_mid, cx);
+                                                }
+                                            }))
+                                            .child(up_name),
+                                    )
                                     .child("·")
                                     .child(views_text)
                                     .child("·")

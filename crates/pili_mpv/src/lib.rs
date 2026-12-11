@@ -34,11 +34,14 @@ pub struct MpvSnapshot {
     pub pos_updated_at: Option<Instant>,
     pub duration_sec: f64,
     pub volume_pct: f64,
+    pub muted: bool,
     pub speed: f64,
     pub norm_mode: AudioNormMode,
     pub video_codec: String,
     pub audio_codec: String,
+    pub hwdec_pref: String,
     pub hwdec_current: String,
+    pub hdr_tonemap_curve: String,
     pub hdr_mode: String,
     pub video_width: i64,
     pub video_height: i64,
@@ -62,11 +65,14 @@ impl Default for MpvSnapshot {
             pos_updated_at: None,
             duration_sec: 0.0,
             volume_pct: 100.0,
+            muted: false,
             speed: 1.0,
             norm_mode: AudioNormMode::DynaudnormBoost,
             video_codec: "HEVC".into(),
             audio_codec: "AAC".into(),
+            hwdec_pref: "auto-copy".into(),
             hwdec_current: "D3D11VA".into(),
+            hdr_tonemap_curve: "bt.2390".into(),
             hdr_mode: "SDR".into(),
             video_width: 1920,
             video_height: 1080,
@@ -125,8 +131,11 @@ enum Cmd {
     TogglePause,
     SeekAbs(f64),
     SetVolume(f64),
+    SetMute(bool),
     SetNorm(AudioNormMode),
     SetSpeed(f64),
+    SetHwdec(String),
+    SetHdrTonemap(String),
     SetRenderSize(u32, u32),
     Stop,
     Shutdown,
@@ -261,6 +270,41 @@ impl MpvEngine {
         }
     }
 
+    pub fn set_mute(&self, muted: bool) {
+        self.snapshot.lock().muted = muted;
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::SetMute(muted));
+        }
+    }
+
+    pub fn toggle_mute(&self) -> bool {
+        let next = {
+            let mut s = self.snapshot.lock();
+            s.muted = !s.muted;
+            s.muted
+        };
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::SetMute(next));
+        }
+        next
+    }
+
+    pub fn set_hwdec(&self, mode: impl Into<String>) {
+        let m = mode.into();
+        self.snapshot.lock().hwdec_pref = m.clone();
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::SetHwdec(m));
+        }
+    }
+
+    pub fn set_hdr_tonemap(&self, curve: impl Into<String>) {
+        let c = curve.into();
+        self.snapshot.lock().hdr_tonemap_curve = c.clone();
+        if let Some(tx) = &self.tx {
+            let _ = tx.send(Cmd::SetHdrTonemap(c));
+        }
+    }
+
     pub fn set_audio_norm(&self, mode: AudioNormMode) {
         self.snapshot.lock().norm_mode = mode.clone();
         if let Some(tx) = &self.tx {
@@ -385,6 +429,7 @@ fn run_mpv_loop(
         let mut last_poll = Instant::now();
         let mut phase: f32 = 0.0;
         let mut hdr_filter_active = false;
+        let mut hdr_curve = "bt.2390".to_string();
 
         'main_loop: loop {
             // 1. Drain commands
@@ -398,7 +443,7 @@ fn run_mpv_loop(
                         hint_hdr_dovi,
                     } => {
                         audio_chain.set_loudnorm_override(&lib, ctx, loudnorm_override);
-                        let hdr_tag = set_hdr_tonemap_filter(&lib, ctx, hint_hdr_dovi);
+                        let hdr_tag = set_hdr_tonemap_filter(&lib, ctx, hint_hdr_dovi, &hdr_curve);
                         hdr_filter_active = hint_hdr_dovi && hdr_tag != "SDR";
                         if start_sec > 0.5 {
                             let _ = lib.set_property_str(ctx, "start", &format!("+{start_sec:.2}"));
@@ -444,11 +489,35 @@ fn run_mpv_loop(
                     Cmd::SetVolume(pct) => {
                         audio_chain.apply_volume(&lib, ctx, pct);
                     }
+                    Cmd::SetMute(m) => {
+                        let _ = lib.set_property_str(ctx, "mute", if m { "yes" } else { "no" });
+                        snapshot.lock().muted = m;
+                    }
                     Cmd::SetNorm(mode) => {
                         audio_chain.apply_norm(&lib, ctx, mode);
                     }
                     Cmd::SetSpeed(spd) => {
                         let _ = lib.set_property_str(ctx, "speed", &format!("{spd:.2}"));
+                    }
+                    Cmd::SetHwdec(mode) => {
+                        let _ = lib.set_property_str(ctx, "hwdec", &mode);
+                        let mut s = snapshot.lock();
+                        s.hwdec_pref = mode.clone();
+                        if let Some(hw) = lib.get_property_str(ctx, "hwdec-current") {
+                            s.hwdec_current = if hw.is_empty() || hw == "no" {
+                                "SW".into()
+                            } else {
+                                hw.to_uppercase()
+                            };
+                        }
+                    }
+                    Cmd::SetHdrTonemap(curve) => {
+                        hdr_curve = curve.clone();
+                        snapshot.lock().hdr_tonemap_curve = curve;
+                        if hdr_filter_active {
+                            let tag = set_hdr_tonemap_filter(&lib, ctx, true, &hdr_curve);
+                            snapshot.lock().hdr_mode = tag.to_string();
+                        }
                     }
                     Cmd::SetRenderSize(w, h) => {
                         // Align width to 16 for SIMD swscale performance
@@ -457,7 +526,7 @@ fn run_mpv_loop(
                     }
                     Cmd::Stop => {
                         let _ = lib.command(ctx, &["stop"]);
-                        let _ = set_hdr_tonemap_filter(&lib, ctx, false);
+                        let _ = set_hdr_tonemap_filter(&lib, ctx, false, &hdr_curve);
                         hdr_filter_active = false;
                         let mut s = snapshot.lock();
                         s.has_media = false;
@@ -504,7 +573,7 @@ fn run_mpv_loop(
 
                         let hdr_label = if is_hdr {
                             if !hdr_filter_active {
-                                let applied = set_hdr_tonemap_filter(&lib, ctx, true);
+                                let applied = set_hdr_tonemap_filter(&lib, ctx, true, &hdr_curve);
                                 hdr_filter_active = applied != "SDR";
                             }
                             if is_dovi {
@@ -514,7 +583,7 @@ fn run_mpv_loop(
                             }
                         } else {
                             if hdr_filter_active {
-                                let _ = set_hdr_tonemap_filter(&lib, ctx, false);
+                                let _ = set_hdr_tonemap_filter(&lib, ctx, false, &hdr_curve);
                                 hdr_filter_active = false;
                             }
                             "SDR"
@@ -657,19 +726,30 @@ unsafe fn set_hdr_tonemap_filter(
     lib: &MpvLib,
     ctx: *mut mpv_handle,
     enable: bool,
+    curve: &str,
 ) -> &'static str {
     let _ = lib.command(ctx, &["vf", "remove", "@pilinara_hdr"]);
     if !enable {
         return "SDR";
     }
-    // Primary: Vulkan libplacebo (handles Dolby Vision Profile 5 IPTPQc2 + Profile 8 RPU + HDR10/HLG BT.2390!)
-    let placebo = "@pilinara_hdr:lavfi=[libplacebo=format=yuv420p:colorspace=bt709:color_primaries=bt709:color_trc=bt709:tonemapping=bt.2390:gamut_mode=perceptual:apply_dolbyvision=1:apply_filmgrain=0]";
-    if lib.command(ctx, &["vf", "pre", placebo]) >= 0 {
+    let safe_curve = match curve {
+        "hable" => "hable",
+        "clip" => "clip",
+        _ => "bt.2390",
+    };
+    // Primary: Vulkan libplacebo (handles Dolby Vision Profile 5 IPTPQc2 + Profile 8 RPU + HDR10/HLG!)
+    let placebo = format!(
+        "@pilinara_hdr:lavfi=[libplacebo=format=yuv420p:colorspace=bt709:color_primaries=bt709:color_trc=bt709:tonemapping={safe_curve}:gamut_mode=perceptual:apply_dolbyvision=1:apply_filmgrain=0]"
+    );
+    if lib.command(ctx, &["vf", "pre", &placebo]) >= 0 {
         return "HDR→SDR";
     }
-    // Fallback: CPU zscale + Hable tone-mapping
-    let zscale = "@pilinara_hdr:lavfi=[zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]";
-    if lib.command(ctx, &["vf", "pre", zscale]) >= 0 {
+    // Fallback: CPU zscale + Hable/Clip tone-mapping
+    let z_tm = if safe_curve == "clip" { "clip" } else { "hable" };
+    let zscale = format!(
+        "@pilinara_hdr:lavfi=[zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap={z_tm}:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"
+    );
+    if lib.command(ctx, &["vf", "pre", &zscale]) >= 0 {
         return "HDR→SDR";
     }
     "SDR"

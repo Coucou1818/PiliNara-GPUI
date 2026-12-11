@@ -1,5 +1,6 @@
 mod feeds;
 mod live_dl;
+mod m4_state;
 mod playback;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -11,9 +12,11 @@ use std::time::{Duration, Instant};
 use gpui::*;
 use image::{Frame, RgbaImage};
 use pili_bili::{
-    format_count, format_duration, format_relative_time, BangumiRankItem, BiliClient, CommentEntry,
-    DanmakuEntry, DynamicUpItem, FeedVideo, LivePlayInfo, LiveRoomItem, PlayUrlData, QrPollState,
-    QrSession, UserProfile, VideoDetail,
+    format_count, format_duration, format_relative_time, BangumiDetail, BangumiEpisode,
+    BangumiRankItem, BiliClient, CommentEntry, DanmakuEntry, DynamicRichItem, DynamicTab,
+    DynamicUpItem, FavFolder, FeedVideo, HistoryItem, LivePlayInfo, LiveRoomItem, PlayUrlData,
+    QrPollState, QrSession, SponsorSegment, UpSpaceProfile, UserProfile, VideoDetail,
+    VideoShotData,
 };
 use pili_mpv::{AudioNormMode, MpvEngine, MpvSnapshot};
 use serde::Deserialize;
@@ -21,10 +24,10 @@ use smallvec::SmallVec;
 
 use crate::anim::FolmeSpring;
 use crate::covers::{generate_cover, generate_stage_backdrop};
-use crate::danmaku::{schedule_danmaku, ScheduledDanmaku};
+use crate::danmaku::{schedule_danmaku, DanmakuPrefs, ScheduledDanmaku, WebMaskTimeline};
 use crate::theme::{MiuixTheme, PersistedSettings, ThemeAccent, UpPanelPosition};
 
-const MAX_COVER_CACHE: usize = 160;
+const MAX_COVER_CACHE: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -33,13 +36,15 @@ pub enum Route {
     Popular,
     Bangumi,
     Live,
+    Library,
     Download,
+    UpSpace,
     Player,
     Settings,
 }
 
 impl Route {
-    /// Returns the index in the left navigation rail (0..=5 for main nav, None for Settings/Player).
+    /// Returns the index in the left navigation rail (0..=6 for main nav, None for Settings/Player/UpSpace).
     pub fn rail_index(self) -> Option<usize> {
         match self {
             Route::Home | Route::Player => Some(0),
@@ -47,8 +52,28 @@ impl Route {
             Route::Popular => Some(2),
             Route::Bangumi => Some(3),
             Route::Live => Some(4),
-            Route::Download => Some(5),
-            Route::Settings => None,
+            Route::Library => Some(5),
+            Route::Download => Some(6),
+            Route::UpSpace | Route::Settings => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryTab {
+    History,
+    Favorites,
+    WatchLater,
+}
+
+impl LibraryTab {
+    pub const ALL: [Self; 3] = [Self::History, Self::Favorites, Self::WatchLater];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::History => "观看历史",
+            Self::Favorites => "我的收藏",
+            Self::WatchLater => "稍后再看",
         }
     }
 }
@@ -97,6 +122,30 @@ pub enum InputTarget {
     None,
     CommandPalette,
     DanmakuCompose,
+    CommentCompose,
+    SettingsSearch,
+    UpSearch,
+    BlockKeyword,
+}
+
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct CardContextMenu {
+    pub x: f32,
+    pub y: f32,
+    pub bvid: String,
+    pub aid: u64,
+    pub cid: u64,
+    pub title: SharedString,
+    pub up_name: SharedString,
+    pub up_mid: u64,
+}
+
+#[derive(Clone)]
+pub struct PlayerOsd {
+    pub text: SharedString,
+    pub progress: Option<f32>,
+    pub ticks: u16,
 }
 
 #[allow(dead_code)]
@@ -108,6 +157,7 @@ pub struct VideoCardItem {
     pub cid: u64,
     pub title: SharedString,
     pub up_name: SharedString,
+    pub up_mid: u64,
     pub views_text: SharedString,
     pub date_text: SharedString,
     pub duration_text: SharedString,
@@ -129,11 +179,17 @@ pub struct EpisodeItem {
 
 #[derive(Clone)]
 pub struct CommentItem {
+    pub rpid: u64,
+    pub mid: u64,
     pub author: SharedString,
     pub badge: SharedString,
     pub content: SharedString,
     pub likes: SharedString,
+    pub likes_count: u64,
+    pub liked: bool,
+    pub rcount: u64,
     pub time: SharedString,
+    pub pictures: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -240,6 +296,7 @@ pub struct AppAnims {
     pub palette_modal: FolmeSpring,
     pub login_modal: FolmeSpring,
     pub toast_slide: FolmeSpring,
+    pub controls_alpha: FolmeSpring,
     pub switches: HashMap<&'static str, FolmeSpring>,
 }
 
@@ -254,6 +311,14 @@ impl AppAnims {
         switches.insert("sw-danmaku-mask", FolmeSpring::miuix_switch(rc.enable_danmaku_mask));
         switches.insert("sw-live-danmaku", FolmeSpring::miuix_switch(rc.enable_live_danmaku));
         switches.insert("sw-tearfree", FolmeSpring::miuix_switch(rc.enable_tearfree_d3d11));
+        switches.insert("sw-sponsorblock", FolmeSpring::miuix_switch(settings.enable_sponsorblock));
+        switches.insert("sw-sb-auto", FolmeSpring::miuix_switch(settings.sponsorblock_auto_skip));
+        switches.insert("sw-auto-resume", FolmeSpring::miuix_switch(settings.auto_resume_history));
+        switches.insert("sw-webmask", FolmeSpring::miuix_switch(settings.enable_webmask));
+        switches.insert("sw-dm-scroll", FolmeSpring::miuix_switch(settings.danmaku_show_scroll));
+        switches.insert("sw-dm-top", FolmeSpring::miuix_switch(settings.danmaku_show_top));
+        switches.insert("sw-dm-bottom", FolmeSpring::miuix_switch(settings.danmaku_show_bottom));
+        switches.insert("sw-dm-color", FolmeSpring::miuix_switch(settings.danmaku_show_color));
 
         Self {
             last_step: Instant::now(),
@@ -266,6 +331,7 @@ impl AppAnims {
             palette_modal: FolmeSpring::new(0.0, 0.80, 0.26),
             login_modal: FolmeSpring::new(0.0, 0.80, 0.26),
             toast_slide: FolmeSpring::new(0.0, 0.74, 0.28),
+            controls_alpha: FolmeSpring::new(1.0, 0.90, 0.24),
             switches,
         }
     }
@@ -298,6 +364,7 @@ impl AppAnims {
         active |= self.palette_modal.step(dt);
         active |= self.login_modal.step(dt);
         active |= self.toast_slide.step(dt);
+        active |= self.controls_alpha.step(dt);
         for sw in self.switches.values_mut() {
             active |= sw.step(dt);
         }
@@ -321,8 +388,9 @@ pub struct PiliApp {
     pub qr_poll_state: QrPollState,
     pub qr_generation: u64,
 
-    // Async image cache (BGRA RenderImage)
+    // Async image cache (BGRA RenderImage) + 180ms cover fade-in timestamps
     pub cover_cache: HashMap<String, Arc<RenderImage>>,
+    pub cover_loaded_at: HashMap<String, Instant>,
     pub cover_order: VecDeque<String>,
     pub in_flight_images: HashSet<String>,
 
@@ -338,16 +406,48 @@ pub struct PiliApp {
     pub bangumi_items: Vec<BangumiRankItem>,
     pub bangumi_loading: bool,
 
-    // Dedicated Dynamic Page state (Followed UP panel + filtered timeline + pagination)
+    // Dedicated Dynamic Page state (Followed UP panel + filtered timeline + rich tabs + pagination)
     pub dynamic_up_panel_pos: UpPanelPosition,
+    pub dynamic_tab: DynamicTab,
     pub dynamic_ups: Vec<DynamicUpItem>,
     pub dynamic_selected_mid: Option<u64>,
     pub dynamic_cards: Vec<VideoCardItem>,
+    pub dynamic_rich_items: Vec<DynamicRichItem>,
     pub dynamic_offset: Option<String>,
     pub dynamic_loading: bool,
     pub dynamic_loading_more: bool,
     pub dynamic_error: Option<SharedString>,
     pub dynamic_generation: u64,
+
+    // M4 Personal Library (History w/ Resume + Favorites + Watch Later)
+    pub library_tab: LibraryTab,
+    pub history_items: Vec<HistoryItem>,
+    pub history_cursor: (i64, i64),
+    pub history_loading: bool,
+    pub fav_folders: Vec<FavFolder>,
+    pub selected_fav_id: u64,
+    pub fav_cards: Vec<VideoCardItem>,
+    pub fav_page: u32,
+    pub fav_has_more: bool,
+    pub fav_loading: bool,
+    pub watch_later_cards: Vec<VideoCardItem>,
+    pub watch_later_loading: bool,
+    pub library_error: Option<SharedString>,
+
+    // M4 UP Creator Space
+    pub up_space_profile: Option<UpSpaceProfile>,
+    pub up_space_cards: Vec<VideoCardItem>,
+    pub up_space_page: u32,
+    pub up_space_has_more: bool,
+    pub up_space_loading: bool,
+    pub up_space_search: String,
+    pub up_space_marked: String,
+
+    // M4 Bangumi Direct Detail Modal & PGC Playback
+    pub active_bangumi_modal: Option<BangumiDetail>,
+    pub bangumi_modal_loading: bool,
+    pub active_pgc_season_id: Option<u64>,
+    pub active_pgc_episodes: Vec<BangumiEpisode>,
 
     // Live Plaza + Active Live Room + Rust High-Concurrency Live Danmaku Engine
     pub live_rooms: Vec<LiveRoomItem>,
@@ -400,6 +500,55 @@ pub struct PiliApp {
     pub scheduled_danmaku: Vec<ScheduledDanmaku>,
     pub related_videos: Vec<VideoCardItem>,
 
+    // M4 Player Pro: Auto-hide, OSD, Turbo Speed, VideoShot, SponsorBlock, WebMask, Mini Player
+    pub hwdec_mode: String,
+    pub preferred_qn: u32,
+    pub preferred_codec: String,
+    pub hdr_tonemap: String,
+    pub enable_sponsorblock: bool,
+    pub sponsorblock_auto_skip: bool,
+    pub auto_resume_history: bool,
+    pub enable_webmask: bool,
+    pub mini_player_mode: bool,
+    pub last_player_mouse_move: Instant,
+    pub controls_hovering: bool,
+    pub player_osd: Option<PlayerOsd>,
+    pub right_key_down_at: Option<Instant>,
+    pub turbo_speed_active: bool,
+    pub turbo_prev_speed: f64,
+    pub seek_hover_ratio: Option<f32>,
+    pub videoshot: Option<VideoShotData>,
+    pub videoshot_sprites: HashMap<usize, (u32, u32, Vec<u8>)>,
+    pub videoshot_preview_img: Option<(usize, Arc<RenderImage>)>,
+    pub sponsor_segments: Vec<SponsorSegment>,
+    pub skipped_sponsor_uuids: HashSet<String>,
+    pub active_sponsor_prompt: Option<SponsorSegment>,
+    pub webmask_timeline: WebMaskTimeline,
+    pub danmaku_prefs: DanmakuPrefs,
+    pub block_keyword_draft: String,
+    pub block_keyword_marked: String,
+
+    // M4 Comments v2 (Hot/New + Paging + Sub-replies + Post/Reply)
+    pub comment_sort_hot: bool,
+    pub comment_page: u32,
+    pub comment_has_more: bool,
+    pub comment_loading: bool,
+    pub comment_draft: String,
+    pub comment_marked_text: String,
+    pub comment_reply_target: Option<(u64, u64, SharedString)>,
+    pub expanded_sub_rpid: Option<u64>,
+    pub sub_replies: Vec<CommentItem>,
+    pub sub_replies_loading: bool,
+
+    // M4 Global Overlays, Context Menu, Blocklist, Settings Search & Update Check
+    pub context_menu: Option<CardContextMenu>,
+    pub lightbox_url: Option<String>,
+    pub blocked_ups: Vec<String>,
+    pub settings_search: String,
+    pub settings_search_marked: String,
+    pub latest_version_msg: Option<SharedString>,
+    pub checking_version: bool,
+
     // Fallback playback clock when previewing without active media
     pub demo_playing: bool,
     pub demo_pos_sec: f64,
@@ -437,7 +586,20 @@ impl PiliApp {
         };
         mpv.set_audio_norm(restored_norm);
         mpv.set_volume_pct(saved.volume_pct);
+        mpv.set_hwdec(saved.hwdec_mode.clone());
+        mpv.set_hdr_tonemap(saved.hdr_tonemap.clone());
         let mpv_snap = mpv.snapshot();
+        let danmaku_prefs = DanmakuPrefs {
+            font_scale: saved.danmaku_font_scale,
+            opacity: saved.danmaku_opacity,
+            speed: saved.danmaku_speed,
+            area: saved.danmaku_area,
+            show_scroll: saved.danmaku_show_scroll,
+            show_top: saved.danmaku_show_top,
+            show_bottom: saved.danmaku_show_bottom,
+            show_color: saved.danmaku_show_color,
+            block_keywords: saved.danmaku_block_keywords.clone(),
+        };
 
         let bili = Arc::new(BiliClient::new().expect("failed to initialize BiliClient"));
         let density_curve = build_fallback_density_curve();
@@ -511,6 +673,7 @@ impl PiliApp {
             qr_poll_state: QrPollState::WaitingScan,
             qr_generation: 0,
             cover_cache: HashMap::new(),
+            cover_loaded_at: HashMap::new(),
             cover_order: VecDeque::new(),
             in_flight_images: HashSet::new(),
             feed_source: FeedSource::Recommend,
@@ -524,14 +687,40 @@ impl PiliApp {
             bangumi_items: Vec::new(),
             bangumi_loading: false,
             dynamic_up_panel_pos: saved.dynamic_up_panel_pos,
+            dynamic_tab: DynamicTab::Video,
             dynamic_ups: Vec::new(),
             dynamic_selected_mid: None,
             dynamic_cards: Vec::new(),
+            dynamic_rich_items: Vec::new(),
             dynamic_offset: None,
             dynamic_loading: false,
             dynamic_loading_more: false,
             dynamic_error: None,
             dynamic_generation: 0,
+            library_tab: LibraryTab::History,
+            history_items: Vec::new(),
+            history_cursor: (0, 0),
+            history_loading: false,
+            fav_folders: Vec::new(),
+            selected_fav_id: 0,
+            fav_cards: Vec::new(),
+            fav_page: 1,
+            fav_has_more: false,
+            fav_loading: false,
+            watch_later_cards: Vec::new(),
+            watch_later_loading: false,
+            library_error: None,
+            up_space_profile: None,
+            up_space_cards: Vec::new(),
+            up_space_page: 1,
+            up_space_has_more: false,
+            up_space_loading: false,
+            up_space_search: String::new(),
+            up_space_marked: String::new(),
+            active_bangumi_modal: None,
+            bangumi_modal_loading: false,
+            active_pgc_season_id: None,
+            active_pgc_episodes: Vec::new(),
             live_rooms: Vec::new(),
             live_page: 1,
             live_loading: false,
@@ -577,6 +766,49 @@ impl PiliApp {
             danmaku_entries: Vec::new(),
             scheduled_danmaku: Vec::new(),
             related_videos: Vec::new(),
+            hwdec_mode: saved.hwdec_mode,
+            preferred_qn: saved.preferred_qn,
+            preferred_codec: saved.preferred_codec,
+            hdr_tonemap: saved.hdr_tonemap,
+            enable_sponsorblock: saved.enable_sponsorblock,
+            sponsorblock_auto_skip: saved.sponsorblock_auto_skip,
+            auto_resume_history: saved.auto_resume_history,
+            enable_webmask: saved.enable_webmask,
+            mini_player_mode: false,
+            last_player_mouse_move: Instant::now(),
+            controls_hovering: false,
+            player_osd: None,
+            right_key_down_at: None,
+            turbo_speed_active: false,
+            turbo_prev_speed: 1.0,
+            seek_hover_ratio: None,
+            videoshot: None,
+            videoshot_sprites: HashMap::new(),
+            videoshot_preview_img: None,
+            sponsor_segments: Vec::new(),
+            skipped_sponsor_uuids: HashSet::new(),
+            active_sponsor_prompt: None,
+            webmask_timeline: WebMaskTimeline::default(),
+            danmaku_prefs,
+            block_keyword_draft: String::new(),
+            block_keyword_marked: String::new(),
+            comment_sort_hot: true,
+            comment_page: 1,
+            comment_has_more: false,
+            comment_loading: false,
+            comment_draft: String::new(),
+            comment_marked_text: String::new(),
+            comment_reply_target: None,
+            expanded_sub_rpid: None,
+            sub_replies: Vec::new(),
+            sub_replies_loading: false,
+            context_menu: None,
+            lightbox_url: None,
+            blocked_ups: saved.blocked_ups,
+            settings_search: String::new(),
+            settings_search_marked: String::new(),
+            latest_version_msg: None,
+            checking_version: false,
             demo_playing: false,
             demo_pos_sec: 0.0,
             demo_dur_sec: 600.0,
@@ -618,6 +850,24 @@ impl PiliApp {
             norm_mode,
             liquid_tint: self.theme.liquid_tint,
             dynamic_up_panel_pos: self.dynamic_up_panel_pos,
+            hwdec_mode: self.hwdec_mode.clone(),
+            preferred_qn: self.preferred_qn,
+            preferred_codec: self.preferred_codec.clone(),
+            hdr_tonemap: self.hdr_tonemap.clone(),
+            enable_sponsorblock: self.enable_sponsorblock,
+            sponsorblock_auto_skip: self.sponsorblock_auto_skip,
+            auto_resume_history: self.auto_resume_history,
+            enable_webmask: self.enable_webmask,
+            danmaku_font_scale: self.danmaku_prefs.font_scale,
+            danmaku_opacity: self.danmaku_prefs.opacity,
+            danmaku_speed: self.danmaku_prefs.speed,
+            danmaku_area: self.danmaku_prefs.area,
+            danmaku_show_scroll: self.danmaku_prefs.show_scroll,
+            danmaku_show_top: self.danmaku_prefs.show_top,
+            danmaku_show_bottom: self.danmaku_prefs.show_bottom,
+            danmaku_show_color: self.danmaku_prefs.show_color,
+            danmaku_block_keywords: self.danmaku_prefs.block_keywords.clone(),
+            blocked_ups: self.blocked_ups.clone(),
         }
         .save();
     }
@@ -695,8 +945,11 @@ impl PiliApp {
         self.rust_core.enable_danmaku_mask = !self.rust_core.enable_danmaku_mask;
         self.anims
             .set_switch("sw-danmaku-mask", self.rust_core.enable_danmaku_mask);
-        self.scheduled_danmaku =
-            schedule_danmaku(&self.danmaku_entries, self.rust_core.enable_danmaku_mask);
+        self.scheduled_danmaku = schedule_danmaku(
+            &self.danmaku_entries,
+            self.rust_core.enable_danmaku_mask,
+            &self.danmaku_prefs,
+        );
         self.save_settings();
         self.show_toast(
             if self.rust_core.enable_danmaku_mask {
@@ -785,9 +1038,11 @@ impl PiliApp {
                         if !app.cover_cache.contains_key(&key) {
                             app.cover_order.push_back(key.clone());
                         }
+                        app.cover_loaded_at.insert(key.clone(), Instant::now());
                         app.cover_cache.insert(key, img);
                         while app.cover_order.len() > MAX_COVER_CACHE {
                             if let Some(evict_key) = app.cover_order.pop_front() {
+                                app.cover_loaded_at.remove(&evict_key);
                                 if let Some(old) = app.cover_cache.remove(&evict_key) {
                                     app.pending_drop_frames.push(old);
                                 }
@@ -917,7 +1172,93 @@ impl PiliApp {
             }
         }
 
-        // 9. Toast countdown (~3 seconds = 180 ticks at 60Hz)
+        // 9. M4 Player Auto-Hide Controls, Long-Press Turbo Speed, OSD & SponsorBlock Auto-Skip
+        if self.route == Route::Player {
+            let should_show_controls = !self.effective_playing()
+                || self.controls_hovering
+                || self.show_audio_popover
+                || self.show_quality_menu
+                || self.seek_hover_ratio.is_some()
+                || self.last_player_mouse_move.elapsed() < Duration::from_millis(2500);
+            let target_alpha = if should_show_controls { 1.0 } else { 0.0 };
+            if (self.anims.controls_alpha.target - target_alpha).abs() > 0.01 {
+                self.anims.controls_alpha.set_target(target_alpha);
+                dirty = true;
+            }
+
+            // Long-press Right Arrow (>320ms) activates 2.5x temporary turbo speed!
+            if let Some(down_at) = self.right_key_down_at {
+                if !self.turbo_speed_active && down_at.elapsed() >= Duration::from_millis(320) {
+                    self.turbo_speed_active = true;
+                    self.turbo_prev_speed = self.mpv_snap.speed;
+                    self.mpv.set_speed(2.5);
+                    self.mpv_snap.speed = 2.5;
+                    dirty = true;
+                }
+            }
+
+            // BiliSponsorBlock check (~4Hz)
+            if tick % 15 == 0
+                && self.enable_sponsorblock
+                && self.effective_playing()
+                && !self.sponsor_segments.is_empty()
+            {
+                let pos = self.effective_pos_dur().0;
+                let found = self
+                    .sponsor_segments
+                    .iter()
+                    .find(|s| {
+                        pos >= s.start_sec
+                            && pos < s.end_sec - 0.5
+                            && !self.skipped_sponsor_uuids.contains(&s.uuid)
+                    })
+                    .cloned();
+                if let Some(seg) = found {
+                    if self.sponsorblock_auto_skip {
+                        self.skipped_sponsor_uuids.insert(seg.uuid.clone());
+                        let end = seg.end_sec;
+                        if self.mpv_snap.has_media {
+                            self.mpv.seek_absolute(end);
+                            self.mpv_snap.position_sec = end;
+                            self.mpv_snap.pos_updated_at = Some(Instant::now());
+                        } else {
+                            self.demo_pos_sec = end;
+                        }
+                        self.show_toast(
+                            format!("⏭ 空降助手自动跳过「{}」→ {}", seg.category_cn(), format_time(end)),
+                            cx,
+                        );
+                    } else {
+                        self.active_sponsor_prompt = Some(seg);
+                        dirty = true;
+                    }
+                } else if self.active_sponsor_prompt.is_some() {
+                    self.active_sponsor_prompt = None;
+                    dirty = true;
+                }
+            }
+        }
+
+        if let Some(osd) = self.player_osd.as_mut() {
+            if osd.ticks > 0 {
+                osd.ticks -= 1;
+                if osd.ticks == 0 {
+                    self.player_osd = None;
+                    dirty = true;
+                }
+            }
+        }
+
+        // Smooth 180ms cover fade-in repaint cadence
+        if self
+            .cover_loaded_at
+            .values()
+            .any(|at| at.elapsed() < Duration::from_millis(220))
+        {
+            dirty = true;
+        }
+
+        // 10. Toast countdown (~3 seconds = 180 ticks at 60Hz)
         if self.toast_ticks > 0 {
             self.toast_ticks -= 1;
             if self.toast_ticks == 0 {
@@ -985,6 +1326,23 @@ impl PiliApp {
                 Route::Live if self.live_rooms.is_empty() => {
                     self.load_live_rooms(false, cx);
                     return;
+                }
+                Route::Library => {
+                    match self.library_tab {
+                        LibraryTab::History if self.history_items.is_empty() => {
+                            self.load_history(false, cx);
+                            return;
+                        }
+                        LibraryTab::Favorites if self.fav_folders.is_empty() => {
+                            self.load_fav_folders(cx);
+                            return;
+                        }
+                        LibraryTab::WatchLater if self.watch_later_cards.is_empty() => {
+                            self.load_watch_later(cx);
+                            return;
+                        }
+                        _ => {}
+                    }
                 }
                 Route::Download => {
                     self.refresh_local_exports();
@@ -1244,20 +1602,98 @@ impl PiliApp {
     }
 
     pub fn is_text_input_active(&self) -> bool {
-        self.show_command_palette || self.input_target == InputTarget::DanmakuCompose
+        self.show_command_palette || self.input_target != InputTarget::None
     }
 
-    pub fn handle_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    pub fn handle_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let target = if self.show_command_palette {
             InputTarget::CommandPalette
         } else {
             self.input_target
         };
-        if target == InputTarget::None {
-            return;
-        }
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+        let alt = ev.keystroke.modifiers.alt;
+
+        // Global player hotkeys when NOT typing into a text input box!
+        if target == InputTarget::None {
+            if self.route == Route::Player {
+                if alt && key.eq_ignore_ascii_case("p") {
+                    self.toggle_mini_player(cx);
+                    return;
+                }
+                match key {
+                    "left" => {
+                        self.seek_relative(-5.0, cx);
+                        return;
+                    }
+                    "right" => {
+                        if self.right_key_down_at.is_none() {
+                            self.right_key_down_at = Some(Instant::now());
+                        }
+                        return;
+                    }
+                    "up" => {
+                        let next = (self.mpv_snap.volume_pct + 5.0).clamp(0.0, 400.0);
+                        self.set_volume_pct(next, cx);
+                        self.show_osd(format!("🔊 音量 {:.0}%", next), Some((next / 400.0) as f32), cx);
+                        return;
+                    }
+                    "down" => {
+                        let next = (self.mpv_snap.volume_pct - 5.0).clamp(0.0, 400.0);
+                        self.set_volume_pct(next, cx);
+                        self.show_osd(format!("🔉 音量 {:.0}%", next), Some((next / 400.0) as f32), cx);
+                        return;
+                    }
+                    "d" | "D" => {
+                        self.show_danmaku = !self.show_danmaku;
+                        self.show_osd(
+                            if self.show_danmaku { "💬 弹幕已开启" } else { "🚫 弹幕已隐藏" },
+                            None,
+                            cx,
+                        );
+                        return;
+                    }
+                    "w" | "W" => {
+                        self.toggle_theater_mode(cx);
+                        self.show_osd(
+                            if self.theater_mode { "▭ 宽屏剧场模式" } else { "◧ 标准检查器视图" },
+                            None,
+                            cx,
+                        );
+                        return;
+                    }
+                    "m" | "M" => {
+                        self.toggle_mute(cx);
+                        return;
+                    }
+                    "f" | "F" => {
+                        window.toggle_fullscreen();
+                        return;
+                    }
+                    "[" => {
+                        if !self.episodes.is_empty() && self.current_episode > 0 {
+                            self.switch_episode(self.current_episode - 1, cx);
+                        }
+                        return;
+                    }
+                    "]" => {
+                        if self.current_episode + 1 < self.episodes.len() {
+                            self.switch_episode(self.current_episode + 1, cx);
+                        }
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            return;
+        }
+
         if ctrl && key.eq_ignore_ascii_case("v") {
             if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
                 let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
@@ -1269,6 +1705,22 @@ impl PiliApp {
                     InputTarget::DanmakuCompose => {
                         self.danmaku_draft.push_str(&clean);
                         self.danmaku_marked_text.clear();
+                    }
+                    InputTarget::CommentCompose => {
+                        self.comment_draft.push_str(&clean);
+                        self.comment_marked_text.clear();
+                    }
+                    InputTarget::SettingsSearch => {
+                        self.settings_search.push_str(&clean);
+                        self.settings_search_marked.clear();
+                    }
+                    InputTarget::UpSearch => {
+                        self.up_space_search.push_str(&clean);
+                        self.up_space_marked.clear();
+                    }
+                    InputTarget::BlockKeyword => {
+                        self.block_keyword_draft.push_str(&clean);
+                        self.block_keyword_marked.clear();
                     }
                     InputTarget::None => {}
                 }
@@ -1293,6 +1745,34 @@ impl PiliApp {
                             self.danmaku_draft.pop();
                         }
                     }
+                    InputTarget::CommentCompose => {
+                        if !self.comment_marked_text.is_empty() {
+                            self.comment_marked_text.pop();
+                        } else {
+                            self.comment_draft.pop();
+                        }
+                    }
+                    InputTarget::SettingsSearch => {
+                        if !self.settings_search_marked.is_empty() {
+                            self.settings_search_marked.pop();
+                        } else {
+                            self.settings_search.pop();
+                        }
+                    }
+                    InputTarget::UpSearch => {
+                        if !self.up_space_marked.is_empty() {
+                            self.up_space_marked.pop();
+                        } else {
+                            self.up_space_search.pop();
+                        }
+                    }
+                    InputTarget::BlockKeyword => {
+                        if !self.block_keyword_marked.is_empty() {
+                            self.block_keyword_marked.pop();
+                        } else {
+                            self.block_keyword_draft.pop();
+                        }
+                    }
                     InputTarget::None => {}
                 }
                 cx.notify();
@@ -1308,10 +1788,19 @@ impl PiliApp {
                         self.submit_search(q, cx);
                     }
                 }
-                InputTarget::DanmakuCompose => {
-                    self.submit_danmaku(cx);
+                InputTarget::DanmakuCompose => self.submit_danmaku(cx),
+                InputTarget::CommentCompose => self.submit_comment(cx),
+                InputTarget::UpSearch => {
+                    if !self.up_space_marked.is_empty() {
+                        let m = std::mem::take(&mut self.up_space_marked);
+                        self.up_space_search.push_str(&m);
+                    }
+                    if let Some(mid) = self.up_space_profile.as_ref().map(|p| p.mid) {
+                        self.load_up_space_videos(mid, false, cx);
+                    }
                 }
-                InputTarget::None => {}
+                InputTarget::BlockKeyword => self.add_danmaku_block_keyword(cx),
+                InputTarget::SettingsSearch | InputTarget::None => {}
             },
             "escape" => {
                 self.show_command_palette = false;
@@ -1319,24 +1808,49 @@ impl PiliApp {
                 self.input_target = InputTarget::None;
                 self.search_marked_text.clear();
                 self.danmaku_marked_text.clear();
+                self.comment_marked_text.clear();
+                self.settings_search_marked.clear();
+                self.up_space_marked.clear();
+                self.block_keyword_marked.clear();
                 cx.notify();
             }
             _ => {}
         }
     }
 
+    pub fn handle_key_up(&mut self, ev: &KeyUpEvent, cx: &mut Context<Self>) {
+        if ev.keystroke.key.as_str() == "right" {
+            if let Some(down_at) = self.right_key_down_at.take() {
+                if self.turbo_speed_active {
+                    self.turbo_speed_active = false;
+                    let prev = self.turbo_prev_speed;
+                    self.mpv.set_speed(prev);
+                    self.mpv_snap.speed = prev;
+                    self.show_osd(format!("▶ 已恢复 {:.2}x 播放", prev), None, cx);
+                } else if down_at.elapsed() < Duration::from_millis(320) && self.route == Route::Player {
+                    self.seek_relative(5.0, cx);
+                }
+            }
+        }
+    }
+
     fn active_buffers(&self) -> Option<(&str, &str)> {
         if self.show_command_palette {
             Some((&self.search_query, &self.search_marked_text))
-        } else if self.input_target == InputTarget::DanmakuCompose {
-            Some((&self.danmaku_draft, &self.danmaku_marked_text))
         } else {
-            None
+            match self.input_target {
+                InputTarget::DanmakuCompose => Some((&self.danmaku_draft, &self.danmaku_marked_text)),
+                InputTarget::CommentCompose => Some((&self.comment_draft, &self.comment_marked_text)),
+                InputTarget::SettingsSearch => Some((&self.settings_search, &self.settings_search_marked)),
+                InputTarget::UpSearch => Some((&self.up_space_search, &self.up_space_marked)),
+                InputTarget::BlockKeyword => Some((&self.block_keyword_draft, &self.block_keyword_marked)),
+                _ => None,
+            }
         }
     }
 }
 
-/// Native Windows IME + WM_CHAR handler supporting BOTH Ctrl+K search & Player Danmaku Compose!
+/// Native Windows IME + WM_CHAR handler supporting ALL 6 interactive input targets!
 impl EntityInputHandler for PiliApp {
     fn text_for_range(
         &mut self,
@@ -1382,15 +1896,45 @@ impl EntityInputHandler for PiliApp {
     }
 
     fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        if self.show_command_palette && !self.search_marked_text.is_empty() {
-            let committed = std::mem::take(&mut self.search_marked_text);
-            self.search_query.push_str(&committed);
-            cx.notify();
-        } else if self.input_target == InputTarget::DanmakuCompose
-            && !self.danmaku_marked_text.is_empty()
-        {
-            let committed = std::mem::take(&mut self.danmaku_marked_text);
-            self.danmaku_draft.push_str(&committed);
+        let target = if self.show_command_palette {
+            InputTarget::CommandPalette
+        } else {
+            self.input_target
+        };
+        let changed = match target {
+            InputTarget::CommandPalette if !self.search_marked_text.is_empty() => {
+                let s = std::mem::take(&mut self.search_marked_text);
+                self.search_query.push_str(&s);
+                true
+            }
+            InputTarget::DanmakuCompose if !self.danmaku_marked_text.is_empty() => {
+                let s = std::mem::take(&mut self.danmaku_marked_text);
+                self.danmaku_draft.push_str(&s);
+                true
+            }
+            InputTarget::CommentCompose if !self.comment_marked_text.is_empty() => {
+                let s = std::mem::take(&mut self.comment_marked_text);
+                self.comment_draft.push_str(&s);
+                true
+            }
+            InputTarget::SettingsSearch if !self.settings_search_marked.is_empty() => {
+                let s = std::mem::take(&mut self.settings_search_marked);
+                self.settings_search.push_str(&s);
+                true
+            }
+            InputTarget::UpSearch if !self.up_space_marked.is_empty() => {
+                let s = std::mem::take(&mut self.up_space_marked);
+                self.up_space_search.push_str(&s);
+                true
+            }
+            InputTarget::BlockKeyword if !self.block_keyword_marked.is_empty() => {
+                let s = std::mem::take(&mut self.block_keyword_marked);
+                self.block_keyword_draft.push_str(&s);
+                true
+            }
+            _ => false,
+        };
+        if changed {
             cx.notify();
         }
     }
@@ -1403,18 +1947,55 @@ impl EntityInputHandler for PiliApp {
         cx: &mut Context<Self>,
     ) {
         let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
-        if self.show_command_palette {
-            self.search_marked_text.clear();
-            if !filtered.is_empty() {
-                self.search_query.push_str(&filtered);
-                cx.notify();
+        let target = if self.show_command_palette {
+            InputTarget::CommandPalette
+        } else {
+            self.input_target
+        };
+        match target {
+            InputTarget::CommandPalette => {
+                self.search_marked_text.clear();
+                if !filtered.is_empty() {
+                    self.search_query.push_str(&filtered);
+                    cx.notify();
+                }
             }
-        } else if self.input_target == InputTarget::DanmakuCompose {
-            self.danmaku_marked_text.clear();
-            if !filtered.is_empty() {
-                self.danmaku_draft.push_str(&filtered);
-                cx.notify();
+            InputTarget::DanmakuCompose => {
+                self.danmaku_marked_text.clear();
+                if !filtered.is_empty() {
+                    self.danmaku_draft.push_str(&filtered);
+                    cx.notify();
+                }
             }
+            InputTarget::CommentCompose => {
+                self.comment_marked_text.clear();
+                if !filtered.is_empty() {
+                    self.comment_draft.push_str(&filtered);
+                    cx.notify();
+                }
+            }
+            InputTarget::SettingsSearch => {
+                self.settings_search_marked.clear();
+                if !filtered.is_empty() {
+                    self.settings_search.push_str(&filtered);
+                    cx.notify();
+                }
+            }
+            InputTarget::UpSearch => {
+                self.up_space_marked.clear();
+                if !filtered.is_empty() {
+                    self.up_space_search.push_str(&filtered);
+                    cx.notify();
+                }
+            }
+            InputTarget::BlockKeyword => {
+                self.block_keyword_marked.clear();
+                if !filtered.is_empty() {
+                    self.block_keyword_draft.push_str(&filtered);
+                    cx.notify();
+                }
+            }
+            InputTarget::None => {}
         }
     }
 
@@ -1427,12 +2008,37 @@ impl EntityInputHandler for PiliApp {
         cx: &mut Context<Self>,
     ) {
         let filtered: String = new_text.chars().filter(|c| !c.is_control()).collect();
-        if self.show_command_palette {
-            self.search_marked_text = filtered;
-            cx.notify();
-        } else if self.input_target == InputTarget::DanmakuCompose {
-            self.danmaku_marked_text = filtered;
-            cx.notify();
+        let target = if self.show_command_palette {
+            InputTarget::CommandPalette
+        } else {
+            self.input_target
+        };
+        match target {
+            InputTarget::CommandPalette => {
+                self.search_marked_text = filtered;
+                cx.notify();
+            }
+            InputTarget::DanmakuCompose => {
+                self.danmaku_marked_text = filtered;
+                cx.notify();
+            }
+            InputTarget::CommentCompose => {
+                self.comment_marked_text = filtered;
+                cx.notify();
+            }
+            InputTarget::SettingsSearch => {
+                self.settings_search_marked = filtered;
+                cx.notify();
+            }
+            InputTarget::UpSearch => {
+                self.up_space_marked = filtered;
+                cx.notify();
+            }
+            InputTarget::BlockKeyword => {
+                self.block_keyword_marked = filtered;
+                cx.notify();
+            }
+            InputTarget::None => {}
         }
     }
 
@@ -1553,6 +2159,7 @@ pub(super) fn feed_video_to_card(idx: usize, v: FeedVideo) -> VideoCardItem {
         cid: v.cid,
         title: v.title.into(),
         up_name: v.up_name.into(),
+        up_mid: v.up_mid,
         views_text: views_text.into(),
         date_text: date_text.into(),
         duration_text: format_duration(v.duration_sec).into(),
@@ -1565,11 +2172,17 @@ pub(super) fn feed_video_to_card(idx: usize, v: FeedVideo) -> VideoCardItem {
 
 pub(super) fn comment_entry_to_item(c: CommentEntry) -> CommentItem {
     CommentItem {
+        rpid: c.rpid,
+        mid: c.mid,
         author: c.author.into(),
         badge: format!("LV{}", c.level).into(),
         content: c.content.into(),
         likes: format_count(c.likes).into(),
+        likes_count: c.likes,
+        liked: c.liked,
+        rcount: c.rcount,
         time: format_relative_time(c.ctime).into(),
+        pictures: c.pictures,
     }
 }
 
@@ -1582,6 +2195,7 @@ fn build_placeholder_cards() -> Vec<VideoCardItem> {
             cid: 0,
             title: "正在连接 B 站推荐流...".into(),
             up_name: "pili_bili".into(),
+            up_mid: 0,
             views_text: "加载中".into(),
             date_text: "刚刚".into(),
             duration_text: "--:--".into(),

@@ -74,23 +74,53 @@ pub fn render_audio_popover(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                 )
                 .child(
                     div()
-                        .id("audio-popover-close")
-                        .w(px(26.0))
-                        .h(px(26.0))
-                        .rounded(px(8.0))
-                        .hover(|s| s.bg(t.bg_card_hover))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .text_size(px(13.0))
-                        .text_color(t.text_secondary)
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.show_audio_popover = false;
-                            this.anims.audio_popover.set_target(0.0);
-                            cx.notify();
-                        }))
-                        .child("×"),
+                        .gap(px(6.0))
+                        .child(
+                            div()
+                                .id("audio-popover-mute")
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(8.0))
+                                .bg(if app.mpv_snap.muted {
+                                    t.accent_pink.opacity(0.22)
+                                } else {
+                                    t.bg_elevated
+                                })
+                                .hover(|s| s.bg(t.bg_card_hover))
+                                .text_size(px(11.0))
+                                .text_color(if app.mpv_snap.muted {
+                                    t.accent_pink
+                                } else {
+                                    t.text_secondary
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.toggle_mute(cx);
+                                }))
+                                .child(if app.mpv_snap.muted { "🔇 静音中" } else { "🔊 静音" }),
+                        )
+                        .child(
+                            div()
+                                .id("audio-popover-close")
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(8.0))
+                                .hover(|s| s.bg(t.bg_card_hover))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(13.0))
+                                .text_color(t.text_secondary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_audio_popover = false;
+                                    this.anims.audio_popover.set_target(0.0);
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
                 ),
         )
         // Divider

@@ -1,4 +1,5 @@
 mod actions;
+mod m4;
 
 use std::collections::HashMap;
 use std::io::Read;
@@ -405,6 +406,7 @@ impl BiliClient {
                     }
                     let cover = normalize_https(item["pic"].as_str().unwrap_or(""));
                     let up_name = item["owner"]["name"].as_str().unwrap_or("UP主").to_string();
+                    let up_mid = item["owner"]["mid"].as_u64().unwrap_or(0);
                     let up_face = normalize_https(item["owner"]["face"].as_str().unwrap_or(""));
                     let views = item["stat"]["view"].as_u64().unwrap_or(0);
                     let danmaku = item["stat"]["danmaku"].as_u64().unwrap_or(0);
@@ -425,6 +427,7 @@ impl BiliClient {
                         title,
                         cover_url: cover,
                         up_name,
+                        up_mid,
                         up_face,
                         views,
                         danmaku_count: danmaku,
@@ -463,6 +466,7 @@ impl BiliClient {
                         title: item["title"].as_str().unwrap_or("").to_string(),
                         cover_url: normalize_https(item["pic"].as_str().unwrap_or("")),
                         up_name: item["owner"]["name"].as_str().unwrap_or("UP主").to_string(),
+                        up_mid: item["owner"]["mid"].as_u64().unwrap_or(0),
                         up_face: normalize_https(item["owner"]["face"].as_str().unwrap_or("")),
                         views: item["stat"]["view"].as_u64().unwrap_or(0),
                         danmaku_count: item["stat"]["danmaku"].as_u64().unwrap_or(0),
@@ -514,6 +518,7 @@ impl BiliClient {
                         title,
                         cover_url: normalize_https(item["pic"].as_str().unwrap_or("")),
                         up_name: item["author"].as_str().unwrap_or("UP主").to_string(),
+                        up_mid: item["mid"].as_u64().unwrap_or(0),
                         up_face: normalize_https(item["upic"].as_str().unwrap_or("")),
                         views: item["play"].as_u64().unwrap_or(0),
                         danmaku_count: item["video_review"].as_u64().unwrap_or(0),
@@ -727,6 +732,7 @@ impl BiliClient {
                         title: item["title"].as_str().unwrap_or("").to_string(),
                         cover_url: normalize_https(item["pic"].as_str().unwrap_or("")),
                         up_name: item["owner"]["name"].as_str().unwrap_or("UP主").to_string(),
+                        up_mid: item["owner"]["mid"].as_u64().unwrap_or(0),
                         up_face: normalize_https(item["owner"]["face"].as_str().unwrap_or("")),
                         views: item["stat"]["view"].as_u64().unwrap_or(0),
                         danmaku_count: item["stat"]["danmaku"].as_u64().unwrap_or(0),
@@ -775,6 +781,8 @@ impl BiliClient {
                             continue;
                         }
                         out.push(CommentEntry {
+                            rpid: r["rpid"].as_u64().unwrap_or(0),
+                            mid: r["mid"].as_u64().unwrap_or(0),
                             author: r["member"]["uname"].as_str().unwrap_or("用户").to_string(),
                             face_url: normalize_https(r["member"]["avatar"].as_str().unwrap_or("")),
                             level: r["member"]["level_info"]["current_level"]
@@ -782,7 +790,18 @@ impl BiliClient {
                                 .unwrap_or(0) as u8,
                             content: content.to_string(),
                             likes: r["like"].as_u64().unwrap_or(0),
+                            liked: r["action"].as_i64() == Some(1),
+                            rcount: r["rcount"].as_u64().unwrap_or(0),
                             ctime: r["ctime"].as_i64().unwrap_or(0),
+                            pictures: r["content"]["pictures"]
+                                .as_array()
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(|p| p["img_src"].as_str())
+                                        .map(normalize_https)
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
                         });
                     }
                 }

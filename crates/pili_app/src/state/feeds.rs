@@ -164,7 +164,9 @@ impl PiliApp {
     }
 
     pub fn select_dynamic_up(&mut self, mid: Option<u64>, cx: &mut Context<Self>) {
-        if self.dynamic_selected_mid == mid && !self.dynamic_cards.is_empty() {
+        if self.dynamic_selected_mid == mid
+            && (!self.dynamic_cards.is_empty() || !self.dynamic_rich_items.is_empty())
+        {
             return;
         }
         self.dynamic_selected_mid = mid;
@@ -173,7 +175,11 @@ impl PiliApp {
                 up.has_update = false;
             }
         }
-        self.load_dynamic_feed(false, cx);
+        if self.dynamic_tab == pili_bili::DynamicTab::Video {
+            self.load_dynamic_feed(false, cx);
+        } else {
+            self.load_dynamic_rich(false, cx);
+        }
     }
 
     pub fn load_more_dynamic(&mut self, cx: &mut Context<Self>) {
@@ -349,8 +355,12 @@ impl PiliApp {
     }
 
     fn apply_feed_videos(&mut self, videos: Vec<FeedVideo>, cx: &mut Context<Self>) {
-        let urls: Vec<String> = videos.iter().map(|v| v.cover_url.clone()).collect();
-        self.cards = videos
+        let filtered: Vec<FeedVideo> = videos
+            .into_iter()
+            .filter(|v| !self.blocked_ups.iter().any(|b| b == &v.up_name))
+            .collect();
+        let urls: Vec<String> = filtered.iter().map(|v| v.cover_url.clone()).collect();
+        self.cards = filtered
             .into_iter()
             .enumerate()
             .map(|(idx, v)| feed_video_to_card(idx, v))

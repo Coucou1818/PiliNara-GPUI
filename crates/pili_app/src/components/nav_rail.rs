@@ -8,18 +8,19 @@ pub fn render_nav_rail(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEle
     let t = &app.theme;
     let current = app.route;
 
-    let nav_items: [(Route, &'static str, &'static str, bool); 6] = [
+    let nav_items: [(Route, &'static str, &'static str, bool); 7] = [
         (Route::Home, "★", "推荐", false),
         (Route::Dynamic, "◎", "动态", true),
         (Route::Popular, "▲", "热门", false),
         (Route::Bangumi, "▣", "番剧", false),
         (Route::Live, "◉", "直播", false),
+        (Route::Library, "▤", "片库", false),
         (Route::Download, "↓", "缓存", false),
     ];
 
     let show_rail_pill = current.rail_index().is_some();
-    // Each item is 52px tall + 10px gap = 62px pitch; Folme spring glides smoothly!
-    let pill_top = app.anims.nav_pill_idx.value * 62.0;
+    // Each item is 46px tall + 7px gap = 53px pitch; Folme spring glides smoothly!
+    let pill_top = app.anims.nav_pill_idx.value * 53.0;
 
     div()
         .w(px(68.0))
@@ -122,7 +123,7 @@ pub fn render_nav_rail(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEle
                         .flex()
                         .flex_col()
                         .items_center()
-                        .gap(px(10.0))
+                        .gap(px(7.0))
                         // HyperOS Miuix Folme Spring Gliding Active Indicator Pill
                         .when(show_rail_pill, |d| {
                             d.child(
@@ -131,8 +132,8 @@ pub fn render_nav_rail(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEle
                                     .top(px(pill_top))
                                     .left_0()
                                     .w(px(50.0))
-                                    .h(px(52.0))
-                                    .rounded(px(15.0))
+                                    .h(px(46.0))
+                                    .rounded(px(14.0))
                                     .bg(linear_gradient(
                                         135.0,
                                         linear_color_stop(t.accent_blue, 0.0),
@@ -159,8 +160,8 @@ pub fn render_nav_rail(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEle
                                 .id(SharedString::from(format!("rail-{label}")))
                                 .relative()
                                 .w(px(50.0))
-                                .h(px(52.0))
-                                .rounded(px(15.0))
+                                .h(px(46.0))
+                                .rounded(px(14.0))
                                 .hover(move |s| s.bg(hover_bg))
                                 .flex()
                                 .flex_col()

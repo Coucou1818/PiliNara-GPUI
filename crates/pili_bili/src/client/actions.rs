@@ -371,6 +371,7 @@ impl BiliClient {
                         title: archive["title"].as_str().unwrap_or("").to_string(),
                         cover_url: normalize_https(archive["cover"].as_str().unwrap_or("")),
                         up_name: author["name"].as_str().unwrap_or("UP主").to_string(),
+                        up_mid: author["mid"].as_u64().unwrap_or(0),
                         up_face: normalize_https(author["face"].as_str().unwrap_or("")),
                         views,
                         danmaku_count: parse_cn_count(
