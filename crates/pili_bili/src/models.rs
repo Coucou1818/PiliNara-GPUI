@@ -36,6 +36,7 @@ pub struct FeedVideo {
     pub title: String,
     pub cover_url: String,
     pub up_name: String,
+    pub up_mid: u64,
     pub up_face: String,
     pub views: u64,
     pub danmaku_count: u64,
@@ -166,10 +167,27 @@ impl PlayUrlData {
     /// Picks the fastest, crispest default stream (preferring 4K/1080P60 SDR <= 120 for instant startup,
     /// while HDR 125 and Dolby Vision 126 remain 1-click selectable with automatic libplacebo tone-mapping).
     pub fn preferred_default_stream_idx(&self) -> usize {
-        self.videos
+        self.preferred_stream_idx(120, "HEVC")
+    }
+
+    /// Selects the best stream honoring user's preferred max quality (`qn`) and codec (`HEVC`/`AV1`/`AVC`).
+    pub fn preferred_stream_idx(&self, preferred_qn: u32, preferred_codec: &str) -> usize {
+        if self.videos.is_empty() {
+            return 0;
+        }
+        // First try matching exact <= preferred_qn AND preferred codec
+        if let Some(i) = self
+            .videos
             .iter()
-            .position(|v| v.id <= 120)
-            .unwrap_or(0)
+            .position(|v| v.id <= preferred_qn && v.codec.eq_ignore_ascii_case(preferred_codec))
+        {
+            return i;
+        }
+        // Next try any codec <= preferred_qn
+        if let Some(i) = self.videos.iter().position(|v| v.id <= preferred_qn) {
+            return i;
+        }
+        0
     }
 }
 
@@ -184,12 +202,173 @@ pub struct DanmakuEntry {
 
 #[derive(Debug, Clone)]
 pub struct CommentEntry {
+    pub rpid: u64,
+    pub mid: u64,
     pub author: String,
     pub face_url: String,
     pub level: u8,
     pub content: String,
     pub likes: u64,
+    pub liked: bool,
+    pub rcount: u64,
     pub ctime: i64,
+    pub pictures: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SponsorSegment {
+    pub uuid: String,
+    pub start_sec: f64,
+    pub end_sec: f64,
+    pub category: String,
+    pub action_type: String,
+}
+
+impl SponsorSegment {
+    pub fn category_cn(&self) -> &'static str {
+        match self.category.as_str() {
+            "sponsor" => "恰饭/赞助",
+            "selfpromo" => "自我推广",
+            "interaction" => "三连提醒",
+            "intro" => "片头/过场",
+            "outro" => "片尾/鸣谢",
+            "preview" => "预告/回顾",
+            "music_offtopic" => "非音乐片段",
+            _ => "空降跳过",
+        }
+    }
+
+    pub fn color_hex(&self) -> u32 {
+        match self.category.as_str() {
+            "sponsor" => 0x22C55E,
+            "selfpromo" => 0xEAB308,
+            "interaction" => 0xEC4899,
+            "intro" => 0x06B6D4,
+            "outro" => 0x8B5CF6,
+            _ => 0xF97316,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct VideoShotData {
+    pub img_x_len: u32,
+    pub img_y_len: u32,
+    pub img_x_size: u32,
+    pub img_y_size: u32,
+    pub images: Vec<String>,
+    pub index_sec: Vec<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryItem {
+    pub kid: i64,
+    pub business: String,
+    pub bvid: String,
+    pub aid: u64,
+    pub cid: u64,
+    pub title: String,
+    pub cover_url: String,
+    pub up_name: String,
+    pub up_mid: u64,
+    pub progress_sec: i64,
+    pub duration_sec: u64,
+    pub view_at: i64,
+    pub tag_name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct FavFolder {
+    pub id: u64,
+    pub title: String,
+    pub media_count: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct UpSpaceProfile {
+    pub mid: u64,
+    pub uname: String,
+    pub face: String,
+    pub sign: String,
+    pub fans: u64,
+    pub following: u64,
+    pub archive_count: u64,
+    pub is_following: bool,
+    pub level: u8,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DynamicTab {
+    All,
+    Video,
+    Draw,
+    Bangumi,
+}
+
+impl DynamicTab {
+    pub const ALL_TABS: [Self; 4] = [Self::All, Self::Video, Self::Draw, Self::Bangumi];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Video => "投稿视频",
+            Self::Draw => "图文/转发",
+            Self::Bangumi => "番剧",
+        }
+    }
+
+    pub fn api_type(self) -> &'static str {
+        match self {
+            Self::All | Self::Draw => "all",
+            Self::Video => "video",
+            Self::Bangumi => "pgc",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DynamicRichItem {
+    pub id_str: String,
+    pub kind: String,
+    pub author_name: String,
+    pub author_mid: u64,
+    pub author_face: String,
+    pub pub_time: String,
+    pub text: String,
+    pub images: Vec<String>,
+    pub video: Option<FeedVideo>,
+    pub orig_author: Option<String>,
+    pub orig_text: Option<String>,
+    pub orig_video: Option<FeedVideo>,
+    pub likes: u64,
+    pub comments: u64,
+    pub forwards: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct BangumiEpisode {
+    pub ep_id: u64,
+    pub aid: u64,
+    pub cid: u64,
+    pub bvid: String,
+    pub title: String,
+    pub long_title: String,
+    pub badge: String,
+    pub duration_sec: u64,
+    pub cover: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BangumiDetail {
+    pub season_id: u64,
+    pub title: String,
+    pub cover: String,
+    pub evaluate: String,
+    pub rating: String,
+    pub areas: String,
+    pub new_ep_desc: String,
+    pub following: bool,
+    pub episodes: Vec<BangumiEpisode>,
 }
 
 #[derive(Debug, Clone, Default)]
