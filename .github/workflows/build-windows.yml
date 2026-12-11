@@ -1,0 +1,86 @@
+name: Build Windows Portable (Rust + GPUI)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Rust stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+
+      - name: Locate Windows SDK fxc.exe
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem 'C:\Program Files (x86)\Windows Kits\10\bin' -Filter fxc.exe -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -like '*\x64\*' } |
+            Sort-Object FullName -Descending |
+            Select-Object -First 1
+          if (-not $fxc) {
+            throw "fxc.exe not found in Windows Kits"
+          }
+          Write-Host "Found fxc.exe at: $($fxc.DirectoryName)"
+          "$($fxc.DirectoryName)" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Run workspace unit tests
+        run: cargo test --workspace
+
+      - name: Build Release binary (opt-level=3 + ThinLTO + HLSL)
+        run: cargo build --release --bin pili_app
+
+      - name: Fetch libmpv-2.dll and package portable ZIP
+        shell: pwsh
+        run: |
+          $dist = Join-Path $PWD "dist\PiliNara-GPUI"
+          New-Item -ItemType Directory -Force -Path $dist | Out-Null
+          Copy-Item -Force "target\release\pili_app.exe" (Join-Path $dist "PiliNara-GPUI.exe")
+          Copy-Item -Force "README.md" (Join-Path $dist "README.md")
+
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers @{ "User-Agent" = "PiliNara-CI" }
+          $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64-.*\.7z$" } | Select-Object -First 1
+          }
+          Write-Host "Downloading $($asset.name)..."
+          $archive = Join-Path $env:TEMP $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $archive
+          $extractDir = Join-Path $env:TEMP "mpv-dev"
+          7z x $archive "-o$extractDir" -y | Out-Null
+          $dll = Get-ChildItem -Path $extractDir -Filter "libmpv-2.dll" -Recurse | Select-Object -First 1
+          if (-not $dll) {
+            throw "libmpv-2.dll not found inside $($asset.name)"
+          }
+          Copy-Item -Force $dll.FullName (Join-Path $dist "libmpv-2.dll")
+
+          $zipPath = Join-Path $PWD "PiliNara-GPUI_windows_x64_portable.zip"
+          Compress-Archive -Path "$dist\*" -DestinationPath $zipPath -Force
+          Get-Item $zipPath | Format-List Name, Length
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PiliNara-GPUI-windows-x64-portable
+          path: PiliNara-GPUI_windows_x64_portable.zip
+          retention-days: 30
+
+      - name: Publish GitHub Release on version tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: PiliNara-GPUI_windows_x64_portable.zip
+          generate_release_notes: true
