@@ -1,14 +1,21 @@
 use gpui::prelude::FluentBuilder;
 use gpui::*;
-use pili_bili::DynamicUpItem;
+use pili_bili::{format_count, DynamicTab, DynamicUpItem};
 
 use crate::components::miuix::{glass_pill, miuix_card};
 use crate::state::PiliApp;
 use crate::theme::{MiuixTheme, UpPanelPosition};
 
-/// Dedicated Miuix / BiliPai Dynamic Feed Page with configurable UP Selector Panel (Top / Left / Right).
-pub fn render_dynamic_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+/// Dedicated Miuix / BiliPai Dynamic Feed Page with configurable UP Selector Panel (Top / Left / Right)
+/// and Rich Dynamic Sub-Tabs (All / Video / Draw & Forward / Bangumi).
+pub fn render_dynamic_page(
+    app: &PiliApp,
+    window: &Window,
+    cx: &mut Context<PiliApp>,
+) -> impl IntoElement {
     let pos = app.dynamic_up_panel_pos;
+    let cols_top = app.adaptive_grid_cols(window, false);
+    let cols_side = app.adaptive_grid_cols(window, true);
 
     match pos {
         UpPanelPosition::Top => div()
@@ -27,7 +34,8 @@ pub fn render_dynamic_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Int
             .when(app.user.is_login || !app.dynamic_ups.is_empty(), |d| {
                 d.child(render_up_banner_top(app, cx))
             })
-            .child(render_dynamic_feed_body(app, 4, cx))
+            .child(render_dynamic_subtabs(app, cx))
+            .child(render_dynamic_feed_body(app, cols_top, cx))
             .into_any_element(),
 
         UpPanelPosition::Left => div()
@@ -54,7 +62,8 @@ pub fn render_dynamic_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Int
                     .flex_col()
                     .gap(px(14.0))
                     .child(render_dynamic_header(app, cx))
-                    .child(render_dynamic_feed_body(app, 3, cx)),
+                    .child(render_dynamic_subtabs(app, cx))
+                    .child(render_dynamic_feed_body(app, cols_side, cx)),
             )
             .into_any_element(),
 
@@ -81,11 +90,60 @@ pub fn render_dynamic_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Int
                     .flex_col()
                     .gap(px(14.0))
                     .child(render_dynamic_header(app, cx))
-                    .child(render_dynamic_feed_body(app, 3, cx)),
+                    .child(render_dynamic_subtabs(app, cx))
+                    .child(render_dynamic_feed_body(app, cols_side, cx)),
             )
             .child(render_up_sidebar(app, "dynamic-up-rail-right", cx))
             .into_any_element(),
     }
+}
+
+fn render_dynamic_subtabs(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+    let t = &app.theme;
+    div()
+        .flex()
+        .items_center()
+        .gap(px(8.0))
+        .children(DynamicTab::ALL_TABS.into_iter().map(|tab| {
+            let active = app.dynamic_tab == tab;
+            div()
+                .id(SharedString::from(format!("dyn-subtab-{}", tab.label())))
+                .h(px(30.0))
+                .px(px(14.0))
+                .rounded(px(14.0))
+                .bg(if active { t.accent_blue } else { t.bg_card })
+                .border_1()
+                .border_color(if active {
+                    t.accent_blue
+                } else {
+                    t.border_subtle
+                })
+                .hover(move |s| {
+                    if active {
+                        s.bg(t.accent_blue)
+                    } else {
+                        s.bg(t.bg_card_hover)
+                    }
+                })
+                .flex()
+                .items_center()
+                .text_size(px(12.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    rgb(0xFFFFFF).into()
+                } else {
+                    t.text_secondary
+                })
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_dynamic_tab(tab, cx);
+                }))
+                .child(tab.label())
+        }))
 }
 
 fn render_dynamic_header(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
@@ -643,8 +701,11 @@ fn render_dynamic_feed_body(
                     ),
             )
         })
-        // Responsive 4-column (Top bar) or 3-column (Left/Right dock) Miuix Video Card Grid
-        .when(!app.dynamic_cards.is_empty(), |d| {
+        // Responsive Video Card Grid on Video Tab, or Rich Dynamic Stream on All / Draw / Bangumi!
+        .when(app.dynamic_tab != DynamicTab::Video && !app.dynamic_rich_items.is_empty(), |d| {
+            d.child(render_rich_dynamic_list(app, cx))
+        })
+        .when(app.dynamic_tab == DynamicTab::Video && !app.dynamic_cards.is_empty(), |d| {
             d.child(
                 div()
                     .w_full()
@@ -653,10 +714,16 @@ fn render_dynamic_feed_body(
                     .gap(px(16.0))
                     .children(app.dynamic_cards.iter().enumerate().map(|(idx, card)| {
                         let cover = app.resolve_cover(card);
+                        let alpha = app.cover_alpha(&card.cover_url);
                         let bvid = card.bvid.clone();
+                        let bvid_ctx = card.bvid.clone();
+                        let aid = card.aid;
                         let cid = card.cid;
                         let title = card.title.clone();
+                        let title_ctx = card.title.clone();
                         let up_name = card.up_name.clone();
+                        let up_ctx = card.up_name.clone();
+                        let up_mid = card.up_mid;
                         let views_text = card.views_text.clone();
                         let date_text = card.date_text.clone();
                         let duration_text = card.duration_text.clone();
@@ -670,6 +737,23 @@ fn render_dynamic_feed_body(
                             .gap(px(10.0))
                             .cursor_pointer()
                             .hover(|s| s.bg(t.bg_card_hover).border_color(t.border_glass))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_card_context_menu(
+                                        ev.position.x.into(),
+                                        ev.position.y.into(),
+                                        bvid_ctx.clone(),
+                                        aid,
+                                        cid,
+                                        title_ctx.clone(),
+                                        up_ctx.clone(),
+                                        up_mid,
+                                        cx,
+                                    );
+                                }),
+                            )
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !bvid.is_empty() {
                                     this.open_bili_video_fast(bvid.clone(), cid, cx);
@@ -687,6 +771,7 @@ fn render_dynamic_feed_body(
                                         img(cover)
                                             .w_full()
                                             .h_full()
+                                            .opacity(alpha)
                                             .object_fit(ObjectFit::Cover),
                                     )
                                     .child(
@@ -725,7 +810,21 @@ fn render_dynamic_feed_body(
                                     .gap(px(6.0))
                                     .text_size(px(11.5))
                                     .text_color(t.text_muted)
-                                    .child(up_name)
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("dyn-up-link-{idx}")))
+                                            .hover(|s| s.text_color(t.accent_blue))
+                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                cx.stop_propagation()
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
+                                                if up_mid > 0 {
+                                                    this.open_up_space(up_mid, cx);
+                                                }
+                                            }))
+                                            .child(up_name),
+                                    )
                                     .child("·")
                                     .child(views_text)
                                     .child("·")
@@ -760,7 +859,11 @@ fn render_dynamic_feed_body(
                             .text_color(t.text_primary)
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.load_more_dynamic(cx);
+                                if this.dynamic_tab == DynamicTab::Video {
+                                    this.load_more_dynamic(cx);
+                                } else {
+                                    this.load_dynamic_rich(true, cx);
+                                }
                             }))
                             .child(if app.dynamic_loading_more {
                                 "↻ 正在加载更多动态..."
@@ -770,6 +873,235 @@ fn render_dynamic_feed_body(
                     ),
             )
         })
+}
+
+fn render_rich_dynamic_list(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+    let t = &app.theme;
+    div()
+        .w_full()
+        .grid()
+        .grid_cols(2)
+        .gap(px(14.0))
+        .children(app.dynamic_rich_items.iter().enumerate().map(|(idx, item)| {
+            let av = app.cover_cache.get(&item.author_face).cloned();
+            let mid = item.author_mid;
+
+            miuix_card(t)
+                .id(SharedString::from(format!("dyn-rich-{idx}")))
+                .p(px(14.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                // Author header
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("dyn-rich-author-{idx}")))
+                                .flex()
+                                .items_center()
+                                .gap(px(9.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if mid > 0 {
+                                        this.open_up_space(mid, cx);
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .w(px(34.0))
+                                        .h(px(34.0))
+                                        .rounded_full()
+                                        .overflow_hidden()
+                                        .bg(t.bg_elevated)
+                                        .when_some(av, |d, h| {
+                                            d.child(img(h).w_full().h_full().object_fit(ObjectFit::Cover))
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.text_primary)
+                                                .child(item.author_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(11.0))
+                                                .text_color(t.text_muted)
+                                                .child(item.pub_time.clone()),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(t.font_mono)
+                                .text_size(px(10.5))
+                                .text_color(t.text_muted)
+                                .child(format!(
+                                    "👍 {}  💬 {}",
+                                    format_count(item.likes),
+                                    format_count(item.comments)
+                                )),
+                        ),
+                )
+                // Body text
+                .when(!item.text.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(19.0))
+                            .text_color(t.text_secondary)
+                            .child(item.text.clone()),
+                    )
+                })
+                // Multi-image draw grid -> click opens Lightbox!
+                .when(!item.images.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(item.images.iter().take(4).enumerate().map(|(pi, u)| {
+                                let url = u.clone();
+                                let img_h = app.cover_cache.get(u).cloned();
+                                div()
+                                    .id(SharedString::from(format!("dyn-img-{idx}-{pi}")))
+                                    .w(px(128.0))
+                                    .h(px(92.0))
+                                    .rounded(px(10.0))
+                                    .overflow_hidden()
+                                    .bg(t.bg_elevated)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_lightbox(url.clone(), cx);
+                                    }))
+                                    .when_some(img_h, |el, h| {
+                                        el.child(img(h).w_full().h_full().object_fit(ObjectFit::Cover))
+                                    })
+                            })),
+                    )
+                })
+                // Embedded Video or Bangumi card
+                .when_some(item.video.clone(), |d, v| {
+                    let cov = app.cover_cache.get(&v.cover_url).cloned();
+                    let bvid = v.bvid.clone();
+                    let season_id = v.cid;
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("dyn-rich-vid-{idx}")))
+                            .p(px(8.0))
+                            .rounded(px(12.0))
+                            .bg(t.bg_elevated)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .hover(|s| s.border_color(t.accent_blue))
+                            .flex()
+                            .gap(px(10.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !bvid.is_empty() {
+                                    this.open_bili_video_fast(bvid.clone(), 0, cx);
+                                } else if season_id > 0 {
+                                    this.open_bangumi_detail(season_id, cx);
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .w(px(124.0))
+                                    .h(px(74.0))
+                                    .flex_shrink_0()
+                                    .rounded(px(8.0))
+                                    .overflow_hidden()
+                                    .bg(t.bg_card)
+                                    .when_some(cov, |el, h| {
+                                        el.child(img(h).w_full().h_full().object_fit(ObjectFit::Cover))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .child(v.title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.0))
+                                            .text_color(t.text_muted)
+                                            .child(format!("{} · {}播放", v.badge, format_count(v.views))),
+                                    ),
+                            ),
+                    )
+                })
+                // Nested Forwarded Original Dynamic
+                .when(item.orig_author.is_some() || item.orig_text.is_some(), |d| {
+                    let orig_v = item.orig_video.clone();
+                    d.child(
+                        div()
+                            .p(px(10.0))
+                            .rounded(px(12.0))
+                            .bg(t.bg_elevated)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .when_some(item.orig_author.clone(), |el, oa| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.accent_blue)
+                                        .child(format!("转发自 @{oa}")),
+                                )
+                            })
+                            .when_some(item.orig_text.clone(), |el, ot| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_secondary)
+                                        .child(ot),
+                                )
+                            })
+                            .when_some(orig_v, |el, ov| {
+                                let bv = ov.bvid.clone();
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("dyn-orig-v-{idx}")))
+                                        .px(px(8.0))
+                                        .py(px(5.0))
+                                        .rounded(px(8.0))
+                                        .bg(t.bg_card)
+                                        .hover(|s| s.bg(t.bg_card_hover))
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_primary)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if !bv.is_empty() {
+                                                this.open_bili_video_fast(bv.clone(), 0, cx);
+                                            }
+                                        }))
+                                        .child(format!("▶ {}", ov.title)),
+                                )
+                            }),
+                    )
+                })
+        }))
 }
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
