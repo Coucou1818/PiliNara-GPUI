@@ -231,17 +231,110 @@ impl BiliClient {
     // M3 Dynamic Video Feed, Bangumi Ranking & Live Rooms + High-Concurrency Danmaku Auth
     // ========================================================================
 
-    pub fn fetch_dynamic_videos(&self) -> Result<Vec<FeedVideo>, String> {
+    pub fn fetch_dynamic_portal(&self) -> Result<Vec<DynamicUpItem>, String> {
+        if !self.is_logged_in_cached() {
+            return Ok(Vec::new());
+        }
+        self.rt.block_on(async {
+            let v = self
+                .get_json("https://api.bilibili.com/x/polymer/web-dynamic/v1/portal")
+                .await?;
+            if v["code"].as_i64() != Some(0) {
+                return Err(v["message"].as_str().unwrap_or("获取关注 UP 主列表失败").to_string());
+            }
+
+            let mut out: Vec<DynamicUpItem> = Vec::new();
+            let mut seen = std::collections::HashSet::new();
+
+            // 1. Live followed UPs first (sorted to front with LIVE status & room_id)
+            if let Some(live_items) = v["data"]["live_users"]["items"].as_array() {
+                for item in live_items {
+                    let mid = item["mid"].as_u64().unwrap_or(0);
+                    if mid == 0 || !seen.insert(mid) {
+                        continue;
+                    }
+                    let room_id = item["room_id"]
+                        .as_i64()
+                        .filter(|&r| r > 0)
+                        .or_else(|| {
+                            item["jump_url"]
+                                .as_str()
+                                .and_then(extract_room_id_from_jump_url)
+                        })
+                        .unwrap_or(0);
+                    out.push(DynamicUpItem {
+                        mid,
+                        uname: item["uname"].as_str().unwrap_or("主播").to_string(),
+                        face: normalize_https(item["face"].as_str().unwrap_or("")),
+                        has_update: false,
+                        is_live: true,
+                        live_room_id: room_id,
+                        live_title: item["title"].as_str().unwrap_or("直播中").to_string(),
+                    });
+                }
+            }
+
+            // 2. Followed UPs from dynamic up_list (marking unread dot & merging live UPs)
+            if let Some(up_list) = v["data"]["up_list"].as_array() {
+                for item in up_list {
+                    let mid = item["mid"].as_u64().unwrap_or(0);
+                    if mid == 0 {
+                        continue;
+                    }
+                    let has_update = item["has_update"].as_bool().unwrap_or(false);
+                    if let Some(existing) = out.iter_mut().find(|u| u.mid == mid) {
+                        existing.has_update = has_update;
+                        continue;
+                    }
+                    seen.insert(mid);
+                    out.push(DynamicUpItem {
+                        mid,
+                        uname: item["uname"].as_str().unwrap_or("UP主").to_string(),
+                        face: normalize_https(item["face"].as_str().unwrap_or("")),
+                        has_update,
+                        is_live: false,
+                        live_room_id: 0,
+                        live_title: String::new(),
+                    });
+                }
+            }
+
+            Ok(out)
+        })
+    }
+
+    pub fn fetch_dynamic_videos(
+        &self,
+        host_mid: Option<u64>,
+        offset: Option<&str>,
+    ) -> Result<(Vec<FeedVideo>, Option<String>), String> {
         if !self.is_logged_in_cached() {
             return Err("请先点击左侧头像扫码登录以查看关注 UP 主动态".into());
         }
         self.rt.block_on(async {
-            let v = self
-                .get_json("https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=video")
-                .await?;
+            let mut url =
+                "https://api.bilibili.com/x/polymer/web-dynamic/v1/feed/all?type=video".to_string();
+            if let Some(mid) = host_mid {
+                url.push_str(&format!("&host_mid={mid}"));
+            }
+            if let Some(off) = offset.filter(|s| !s.is_empty()) {
+                url.push_str(&format!("&offset={off}"));
+            }
+
+            let v = self.get_json(&url).await?;
             if v["code"].as_i64() != Some(0) {
                 return Err(v["message"].as_str().unwrap_or("获取动态失败").to_string());
             }
+            let has_more = v["data"]["has_more"].as_bool().unwrap_or(false);
+            let next_offset = if has_more {
+                v["data"]["offset"]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            } else {
+                None
+            };
+
             let mut out = Vec::new();
             if let Some(items) = v["data"]["items"].as_array() {
                 for item in items {
@@ -253,6 +346,20 @@ impl BiliClient {
                     }
                     let views_raw = archive["stat"]["play"].as_str().unwrap_or("0");
                     let views = parse_cn_count(views_raw);
+                    let pubdate = author["pub_ts"]
+                        .as_i64()
+                        .or_else(|| author["pub_ts"].as_str().and_then(|s| s.parse::<i64>().ok()))
+                        .unwrap_or(0);
+                    let pub_time_text = author["pub_time"]
+                        .as_str()
+                        .unwrap_or("")
+                        .trim()
+                        .to_string();
+                    let badge = archive["badge"]["text"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("动态")
+                        .to_string();
                     out.push(FeedVideo {
                         bvid: bvid.to_string(),
                         aid: archive["aid"]
@@ -272,12 +379,13 @@ impl BiliClient {
                         duration_sec: parse_duration_str(
                             archive["duration_text"].as_str().unwrap_or("0:00"),
                         ),
-                        pubdate: author["pub_ts"].as_i64().unwrap_or(0),
-                        badge: "动态".into(),
+                        pubdate,
+                        pub_time_text,
+                        badge,
                     });
                 }
             }
-            Ok(out)
+            Ok((out, next_offset))
         })
     }
 
@@ -487,5 +595,13 @@ impl BiliClient {
             Ok(LiveDanmuAuth { token, servers })
         })
     }
+}
 
+fn extract_room_id_from_jump_url(url: &str) -> Option<i64> {
+    let stripped = url.split('?').next().unwrap_or(url);
+    stripped
+        .rsplit('/')
+        .next()
+        .and_then(|seg| seg.parse::<i64>().ok())
+        .filter(|&id| id > 0)
 }
