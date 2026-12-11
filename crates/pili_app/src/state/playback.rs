@@ -762,7 +762,7 @@ impl PiliApp {
                                 app.show_toast("扫码登录成功！", cx);
                             }
                             if app.route == Route::Dynamic {
-                                app.load_dynamic_feed(cx);
+                                app.load_dynamic_feed(true, cx);
                             } else {
                                 app.load_home_feed(true, cx);
                             }
