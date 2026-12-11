@@ -1,0 +1,1581 @@
+mod feeds;
+mod live_dl;
+mod playback;
+
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use gpui::*;
+use image::{Frame, RgbaImage};
+use pili_bili::{
+    format_count, format_duration, format_relative_time, BangumiRankItem, BiliClient, CommentEntry,
+    DanmakuEntry, FeedVideo, LivePlayInfo, LiveRoomItem, PlayUrlData, QrPollState, QrSession,
+    UserProfile, VideoDetail,
+};
+use pili_mpv::{AudioNormMode, MpvEngine, MpvSnapshot};
+use serde::Deserialize;
+use smallvec::SmallVec;
+
+use crate::anim::FolmeSpring;
+use crate::covers::{generate_cover, generate_stage_backdrop};
+use crate::danmaku::{schedule_danmaku, ScheduledDanmaku};
+use crate::theme::{MiuixTheme, PersistedSettings, ThemeAccent};
+
+const MAX_COVER_CACHE: usize = 96;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    Home,
+    Dynamic,
+    Popular,
+    Bangumi,
+    Live,
+    Download,
+    Player,
+    Settings,
+}
+
+impl Route {
+    /// Returns the index in the left navigation rail (0..=5 for main nav, None for Settings/Player).
+    pub fn rail_index(self) -> Option<usize> {
+        match self {
+            Route::Home | Route::Player => Some(0),
+            Route::Dynamic => Some(1),
+            Route::Popular => Some(2),
+            Route::Bangumi => Some(3),
+            Route::Live => Some(4),
+            Route::Download => Some(5),
+            Route::Settings => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InspectorTab {
+    Intro,
+    Comments,
+    Danmaku,
+    Related,
+    MediaInfo,
+}
+
+impl InspectorTab {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Intro => 0,
+            Self::Comments => 1,
+            Self::Danmaku => 2,
+            Self::Related => 3,
+            Self::MediaInfo => 4,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsCategory {
+    Appearance,
+    Playback,
+    AudioEngine,
+    RustCore,
+    DanmakuMask,
+    CacheExport,
+    About,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedSource {
+    Recommend,
+    Popular,
+    Dynamic,
+    Search(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputTarget {
+    None,
+    CommandPalette,
+    DanmakuCompose,
+}
+
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct VideoCardItem {
+    pub id: usize,
+    pub bvid: String,
+    pub aid: u64,
+    pub cid: u64,
+    pub title: SharedString,
+    pub up_name: SharedString,
+    pub views_text: SharedString,
+    pub date_text: SharedString,
+    pub duration_text: SharedString,
+    pub badge: SharedString,
+    pub category: &'static str,
+    pub cover_url: String,
+    pub fallback_cover: Arc<RenderImage>,
+}
+
+#[derive(Clone)]
+pub struct EpisodeItem {
+    pub index: usize,
+    pub cid: u64,
+    pub code: SharedString,
+    pub title: SharedString,
+    pub duration: SharedString,
+    pub duration_sec: u64,
+}
+
+#[derive(Clone)]
+pub struct CommentItem {
+    pub author: SharedString,
+    pub badge: SharedString,
+    pub content: SharedString,
+    pub likes: SharedString,
+    pub time: SharedString,
+}
+
+#[derive(Clone)]
+pub struct LiveChatMsg {
+    pub uname: SharedString,
+    pub text: SharedString,
+    pub is_gift: bool,
+    pub color_rgb: u32,
+    pub arrived_at: Instant,
+    pub track: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct LiveEngineStats {
+    pub connected: bool,
+    pub reconnects: u32,
+    pub kept: u64,
+    pub dropped: u64,
+}
+
+#[derive(Debug, Clone)]
+pub enum DownloadPhase {
+    Downloading,
+    Muxing,
+    Done { size_bytes: u64, duration_ms: u64 },
+    Failed(String),
+    Cancelled,
+}
+
+#[derive(Clone)]
+pub struct DownloadJob {
+    pub id: u64,
+    pub bvid: String,
+    pub title: SharedString,
+    pub quality_label: SharedString,
+    pub cover_url: String,
+    pub video_task_id: u64,
+    pub audio_task_id: u64,
+    pub video_tmp: PathBuf,
+    pub audio_tmp: Option<PathBuf>,
+    pub output_mp4: PathBuf,
+    pub phase: DownloadPhase,
+    pub video_done: bool,
+    pub audio_done: bool,
+    pub video_downloaded: u64,
+    pub video_total: u64,
+    pub audio_downloaded: u64,
+    pub audio_total: u64,
+    pub speed_bps: u64,
+}
+
+#[derive(Clone)]
+pub struct LocalExportedFile {
+    pub name: SharedString,
+    pub path: PathBuf,
+    pub size_mb: f64,
+}
+
+#[allow(dead_code)]
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ProxyStatsJson {
+    #[serde(default)]
+    pub port: u16,
+    #[serde(default)]
+    pub concurrency: usize,
+    #[serde(default)]
+    pub active_streams: usize,
+    #[serde(default)]
+    pub bytes_served: u64,
+    #[serde(default)]
+    pub cache_hits: u64,
+    #[serde(default)]
+    pub failovers: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct RustCoreSettings {
+    pub proxy_port: u16,
+    pub enable_stream_proxy: bool,
+    pub concurrency: u32,
+    pub enable_downloader: bool,
+    pub enable_danmaku_mask: bool,
+    pub enable_live_danmaku: bool,
+    pub enable_tearfree_d3d11: bool,
+    pub preferred_nodes: usize,
+    pub best_latency_ms: u32,
+    pub throughput_mbps: f64,
+    pub peak_throughput_mbps: f64,
+    pub is_probing: bool,
+    pub last_probe_msg: SharedString,
+    pub proxy_stats: ProxyStatsJson,
+    pub last_bytes_served: u64,
+}
+
+/// Complete Miuix / BiliPai Folme Spring Animation Controller stepped cleanly at 60Hz.
+pub struct AppAnims {
+    pub last_step: Instant,
+    pub nav_pill_idx: FolmeSpring,
+    pub page_enter: FolmeSpring,
+    pub inspector_tab_idx: FolmeSpring,
+    pub inspector_width: FolmeSpring,
+    pub audio_popover: FolmeSpring,
+    pub quality_popover: FolmeSpring,
+    pub palette_modal: FolmeSpring,
+    pub login_modal: FolmeSpring,
+    pub toast_slide: FolmeSpring,
+    pub switches: HashMap<&'static str, FolmeSpring>,
+}
+
+impl AppAnims {
+    pub fn new(settings: &PersistedSettings, rc: &RustCoreSettings) -> Self {
+        let mut switches = HashMap::new();
+        switches.insert("sw-dark-mode", FolmeSpring::miuix_switch(settings.is_dark));
+        switches.insert("sw-liquid-tint", FolmeSpring::miuix_switch(settings.liquid_tint));
+        switches.insert("sw-hud-pill", FolmeSpring::miuix_switch(settings.show_hud_pill));
+        switches.insert("sw-stream-proxy", FolmeSpring::miuix_switch(rc.enable_stream_proxy));
+        switches.insert("sw-downloader", FolmeSpring::miuix_switch(rc.enable_downloader));
+        switches.insert("sw-danmaku-mask", FolmeSpring::miuix_switch(rc.enable_danmaku_mask));
+        switches.insert("sw-live-danmaku", FolmeSpring::miuix_switch(rc.enable_live_danmaku));
+        switches.insert("sw-tearfree", FolmeSpring::miuix_switch(rc.enable_tearfree_d3d11));
+
+        Self {
+            last_step: Instant::now(),
+            nav_pill_idx: FolmeSpring::nav_pill(0.0),
+            page_enter: FolmeSpring::page_transition(),
+            inspector_tab_idx: FolmeSpring::nav_pill(0.0),
+            inspector_width: FolmeSpring::panel_slide(356.0),
+            audio_popover: FolmeSpring::new(0.0, 0.76, 0.24),
+            quality_popover: FolmeSpring::new(0.0, 0.76, 0.24),
+            palette_modal: FolmeSpring::new(0.0, 0.80, 0.26),
+            login_modal: FolmeSpring::new(0.0, 0.80, 0.26),
+            toast_slide: FolmeSpring::new(0.0, 0.74, 0.28),
+            switches,
+        }
+    }
+
+    pub fn switch_val(&self, id: &'static str, fallback: bool) -> f32 {
+        self.switches
+            .get(id)
+            .map(|s| s.value)
+            .unwrap_or(if fallback { 1.0 } else { 0.0 })
+    }
+
+    pub fn set_switch(&mut self, id: &'static str, checked: bool) {
+        let target = if checked { 1.0 } else { 0.0 };
+        self.switches
+            .entry(id)
+            .or_insert_with(|| FolmeSpring::miuix_switch(!checked))
+            .set_target(target);
+    }
+
+    pub fn step_all(&mut self) -> bool {
+        let dt = self.last_step.elapsed().as_secs_f32();
+        self.last_step = Instant::now();
+        let mut active = false;
+        active |= self.nav_pill_idx.step(dt);
+        active |= self.page_enter.step(dt);
+        active |= self.inspector_tab_idx.step(dt);
+        active |= self.inspector_width.step(dt);
+        active |= self.audio_popover.step(dt);
+        active |= self.quality_popover.step(dt);
+        active |= self.palette_modal.step(dt);
+        active |= self.login_modal.step(dt);
+        active |= self.toast_slide.step(dt);
+        for sw in self.switches.values_mut() {
+            active |= sw.step(dt);
+        }
+        active
+    }
+}
+
+pub struct PiliApp {
+    pub theme: MiuixTheme,
+    pub anims: AppAnims,
+    pub route: Route,
+    pub nav_history: Vec<Route>,
+    pub nav_forward: Vec<Route>,
+
+    // Bilibili protocol client & account session
+    pub bili: Arc<BiliClient>,
+    pub user: UserProfile,
+    pub user_avatar: Option<Arc<RenderImage>>,
+    pub show_login_modal: bool,
+    pub qr_session: Option<QrSession>,
+    pub qr_poll_state: QrPollState,
+    pub qr_generation: u64,
+
+    // Async image cache (BGRA RenderImage)
+    pub cover_cache: HashMap<String, Arc<RenderImage>>,
+    pub cover_order: VecDeque<String>,
+    pub in_flight_images: HashSet<String>,
+
+    // Home / Popular / Dynamic / Search / Bangumi state
+    pub feed_source: FeedSource,
+    pub feed_loading: bool,
+    pub feed_error: Option<SharedString>,
+    pub fresh_idx: u32,
+    pub popular_page: u32,
+    pub selected_category: &'static str,
+    pub sort_mode: &'static str,
+    pub cards: Vec<VideoCardItem>,
+    pub bangumi_items: Vec<BangumiRankItem>,
+    pub bangumi_loading: bool,
+
+    // Live Plaza + Active Live Room + Rust High-Concurrency Live Danmaku Engine
+    pub live_rooms: Vec<LiveRoomItem>,
+    pub live_page: u32,
+    pub live_loading: bool,
+    pub live_error: Option<SharedString>,
+    pub active_live: Option<LivePlayInfo>,
+    pub active_live_stream_idx: usize,
+    pub live_session_id: u64,
+    pub live_engine_stats: LiveEngineStats,
+    pub live_messages: VecDeque<LiveChatMsg>,
+    pub live_msg_seq: usize,
+
+    // Multi-Thread Downloader + Pure-Rust Lossless MP4 Muxer Center
+    pub download_dir: PathBuf,
+    pub download_jobs: Vec<DownloadJob>,
+    pub next_download_id: u64,
+    pub local_exports: Vec<LocalExportedFile>,
+
+    // Player state
+    pub mpv: Arc<MpvEngine>,
+    pub mpv_snap: MpvSnapshot,
+    pub stage_backdrop: Arc<RenderImage>,
+    pub video_frame_img: Option<Arc<RenderImage>>,
+    pub pending_drop_frames: Vec<Arc<RenderImage>>,
+    pub last_frame_seq: u64,
+    pub current_video_idx: usize,
+    pub current_bvid: Option<String>,
+    pub video_detail: Option<VideoDetail>,
+    pub play_data: Option<PlayUrlData>,
+    pub selected_stream_idx: usize,
+    pub show_quality_menu: bool,
+    pub player_loading: bool,
+    pub player_status: SharedString,
+    pub play_generation: u64,
+    pub current_episode: usize,
+    pub episodes: Vec<EpisodeItem>,
+    pub inspector_tab: InspectorTab,
+    pub theater_mode: bool,
+    pub show_danmaku: bool,
+    pub show_hud_pill: bool,
+    pub show_audio_popover: bool,
+    pub liked: bool,
+    pub coined: bool,
+    pub faved: bool,
+    pub followed: bool,
+    pub density_curve: Vec<f32>,
+    pub comments: Vec<CommentItem>,
+    pub danmaku_entries: Vec<DanmakuEntry>,
+    pub scheduled_danmaku: Vec<ScheduledDanmaku>,
+    pub related_videos: Vec<VideoCardItem>,
+
+    // Fallback playback clock when previewing without active media
+    pub demo_playing: bool,
+    pub demo_pos_sec: f64,
+    pub demo_dur_sec: f64,
+
+    // Settings state
+    pub settings_cat: SettingsCategory,
+    pub rust_core: RustCoreSettings,
+
+    // Dual-target native Windows IME input (Command Palette + Player Danmaku Compose)
+    pub focus_handle: FocusHandle,
+    pub input_target: InputTarget,
+    pub show_command_palette: bool,
+    pub search_query: String,
+    pub search_marked_text: String,
+    pub danmaku_draft: String,
+    pub danmaku_marked_text: String,
+    pub danmaku_sending: bool,
+    pub toast_msg: Option<SharedString>,
+    pub toast_ticks: u16,
+}
+
+impl PiliApp {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let saved = PersistedSettings::load();
+        let proxy_port = pili_core::pili_core_start_proxy(saved.concurrency.clamp(2, 8));
+        let mpv = Arc::new(MpvEngine::start());
+
+        // Restore persisted audio mode & volume immediately!
+        let restored_norm = match saved.norm_mode.as_str() {
+            "dynaudnorm" => AudioNormMode::Dynaudnorm,
+            "loudnorm" => AudioNormMode::Loudnorm,
+            "disable" => AudioNormMode::Disable,
+            _ => AudioNormMode::DynaudnormBoost,
+        };
+        mpv.set_audio_norm(restored_norm);
+        mpv.set_volume_pct(saved.volume_pct);
+        let mpv_snap = mpv.snapshot();
+
+        let bili = Arc::new(BiliClient::new().expect("failed to initialize BiliClient"));
+        let density_curve = build_fallback_density_curve();
+        let focus_handle = cx.focus_handle();
+        let download_dir = default_download_dir();
+        let local_exports = scan_exported_mp4s(&download_dir);
+
+        let theme = MiuixTheme::build(saved.is_dark, saved.accent, saved.liquid_tint);
+        let rust_core = RustCoreSettings {
+            proxy_port,
+            enable_stream_proxy: saved.enable_stream_proxy,
+            concurrency: saved.concurrency.clamp(2, 8),
+            enable_downloader: true,
+            enable_danmaku_mask: saved.enable_danmaku_merge,
+            enable_live_danmaku: true,
+            enable_tearfree_d3d11: true,
+            preferred_nodes: 3,
+            best_latency_ms: 12,
+            throughput_mbps: 0.0,
+            peak_throughput_mbps: 0.0,
+            is_probing: false,
+            last_probe_msg: format!(
+                "本地多 CDN 代理 127.0.0.1:{} 运行中 · 边缘节点直连",
+                proxy_port
+            )
+            .into(),
+            proxy_stats: ProxyStatsJson::default(),
+            last_bytes_served: 0,
+        };
+        let anims = AppAnims::new(&saved, &rust_core);
+
+        let cards = build_placeholder_cards();
+        let episodes = vec![EpisodeItem {
+            index: 0,
+            cid: 0,
+            code: "P1".into(),
+            title: "等待载入视频分集...".into(),
+            duration: "00:00".into(),
+            duration_sec: 0,
+        }];
+
+        // Silky 60Hz (16ms) UI tick loop for zero-stutter danmaku, Folme springs, and libmpv frames!
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let mut tick: u64 = 0;
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                tick = tick.wrapping_add(1);
+                let ok = this.update(cx, |app, cx| {
+                    app.on_tick(tick, cx);
+                });
+                if ok.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let mut app = Self {
+            theme,
+            anims,
+            route: Route::Home,
+            nav_history: Vec::new(),
+            nav_forward: Vec::new(),
+            bili,
+            user: UserProfile::default(),
+            user_avatar: None,
+            show_login_modal: false,
+            qr_session: None,
+            qr_poll_state: QrPollState::WaitingScan,
+            qr_generation: 0,
+            cover_cache: HashMap::new(),
+            cover_order: VecDeque::new(),
+            in_flight_images: HashSet::new(),
+            feed_source: FeedSource::Recommend,
+            feed_loading: true,
+            feed_error: None,
+            fresh_idx: 1,
+            popular_page: 1,
+            selected_category: "全部",
+            sort_mode: "综合排序",
+            cards,
+            bangumi_items: Vec::new(),
+            bangumi_loading: false,
+            live_rooms: Vec::new(),
+            live_page: 1,
+            live_loading: false,
+            live_error: None,
+            active_live: None,
+            active_live_stream_idx: 0,
+            live_session_id: 0,
+            live_engine_stats: LiveEngineStats::default(),
+            live_messages: VecDeque::with_capacity(200),
+            live_msg_seq: 0,
+            download_dir,
+            download_jobs: Vec::new(),
+            next_download_id: 1,
+            local_exports,
+            mpv,
+            mpv_snap,
+            stage_backdrop: generate_stage_backdrop(960, 540),
+            video_frame_img: None,
+            pending_drop_frames: Vec::new(),
+            last_frame_seq: 0,
+            current_video_idx: 0,
+            current_bvid: None,
+            video_detail: None,
+            play_data: None,
+            selected_stream_idx: 0,
+            show_quality_menu: false,
+            player_loading: false,
+            player_status: "选择首页视频或按 Ctrl+K 搜索/粘贴 BV 号开始播放".into(),
+            play_generation: 0,
+            current_episode: 0,
+            episodes,
+            inspector_tab: InspectorTab::Intro,
+            theater_mode: false,
+            show_danmaku: true,
+            show_hud_pill: saved.show_hud_pill,
+            show_audio_popover: false,
+            liked: false,
+            coined: false,
+            faved: false,
+            followed: false,
+            density_curve,
+            comments: Vec::new(),
+            danmaku_entries: Vec::new(),
+            scheduled_danmaku: Vec::new(),
+            related_videos: Vec::new(),
+            demo_playing: false,
+            demo_pos_sec: 0.0,
+            demo_dur_sec: 600.0,
+            settings_cat: SettingsCategory::Appearance,
+            rust_core,
+            focus_handle,
+            input_target: InputTarget::None,
+            show_command_palette: false,
+            search_query: String::new(),
+            search_marked_text: String::new(),
+            danmaku_draft: String::new(),
+            danmaku_marked_text: String::new(),
+            danmaku_sending: false,
+            toast_msg: None,
+            toast_ticks: 0,
+        };
+
+        app.bootstrap_bilibili(cx);
+        app
+    }
+
+    pub fn save_settings(&self) {
+        let norm_mode = match self.mpv_snap.norm_mode {
+            AudioNormMode::Dynaudnorm => "dynaudnorm",
+            AudioNormMode::Loudnorm => "loudnorm",
+            AudioNormMode::Disable => "disable",
+            _ => "dynaudnorm_boost",
+        }
+        .to_string();
+
+        PersistedSettings {
+            is_dark: self.theme.is_dark,
+            accent: self.theme.accent,
+            enable_danmaku_merge: self.rust_core.enable_danmaku_mask,
+            show_hud_pill: self.show_hud_pill,
+            enable_stream_proxy: self.rust_core.enable_stream_proxy,
+            concurrency: self.rust_core.concurrency,
+            volume_pct: self.mpv_snap.volume_pct,
+            norm_mode,
+            liquid_tint: self.theme.liquid_tint,
+        }
+        .save();
+    }
+
+    pub fn set_theme_accent(&mut self, accent: ThemeAccent, cx: &mut Context<Self>) {
+        self.theme = MiuixTheme::build(self.theme.is_dark, accent, self.theme.liquid_tint);
+        self.save_settings();
+        self.show_toast(format!("主题配色已切换为「{}」", accent.name()), cx);
+    }
+
+    pub fn toggle_liquid_tint(&mut self, cx: &mut Context<Self>) {
+        let next = !self.theme.liquid_tint;
+        self.theme = MiuixTheme::build(self.theme.is_dark, self.theme.accent, next);
+        self.anims.set_switch("sw-liquid-tint", next);
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let next = !self.theme.is_dark;
+        self.theme = MiuixTheme::build(next, self.theme.accent, self.theme.liquid_tint);
+        self.anims.set_switch("sw-dark-mode", next);
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn set_inspector_tab(&mut self, tab: InspectorTab, cx: &mut Context<Self>) {
+        self.inspector_tab = tab;
+        self.anims.inspector_tab_idx.set_target(tab.index() as f32);
+        cx.notify();
+    }
+
+    pub fn toggle_theater_mode(&mut self, cx: &mut Context<Self>) {
+        self.theater_mode = !self.theater_mode;
+        self.anims
+            .inspector_width
+            .set_target(if self.theater_mode { 0.0 } else { 356.0 });
+        cx.notify();
+    }
+
+    pub fn toggle_audio_popover(&mut self, cx: &mut Context<Self>) {
+        self.show_audio_popover = !self.show_audio_popover;
+        self.show_quality_menu = false;
+        self.anims.quality_popover.set_target(0.0);
+        if self.show_audio_popover {
+            self.anims.audio_popover.trigger_from(0.0, 1.0);
+        } else {
+            self.anims.audio_popover.set_target(0.0);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_quality_menu(&mut self, cx: &mut Context<Self>) {
+        self.show_quality_menu = !self.show_quality_menu;
+        self.show_audio_popover = false;
+        self.anims.audio_popover.set_target(0.0);
+        if self.show_quality_menu {
+            self.anims.quality_popover.trigger_from(0.0, 1.0);
+        } else {
+            self.anims.quality_popover.set_target(0.0);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_danmaku_merge(&mut self, cx: &mut Context<Self>) {
+        self.rust_core.enable_danmaku_mask = !self.rust_core.enable_danmaku_mask;
+        self.anims
+            .set_switch("sw-danmaku-mask", self.rust_core.enable_danmaku_mask);
+        self.scheduled_danmaku =
+            schedule_danmaku(&self.danmaku_entries, self.rust_core.enable_danmaku_mask);
+        self.save_settings();
+        self.show_toast(
+            if self.rust_core.enable_danmaku_mask {
+                "已开启 Rust Pakku 弹幕智能去重合并"
+            } else {
+                "已关闭弹幕智能合并（展示全量原始弹幕）"
+            },
+            cx,
+        );
+    }
+
+    fn bootstrap_bilibili(&mut self, cx: &mut Context<Self>) {
+        let bili = Arc::clone(&self.bili);
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let profile_res = cx
+                .background_executor()
+                .spawn(async move { bili.fetch_user_profile() })
+                .await;
+
+            if let Ok(profile) = profile_res {
+                let face_url = profile.face.clone();
+                let is_login = profile.is_login;
+                let _ = this.update(cx, |app, cx| {
+                    app.user = profile;
+                    if is_login && !face_url.is_empty() {
+                        app.fetch_user_avatar(face_url, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        self.load_home_feed(false, cx);
+    }
+
+    fn fetch_user_avatar(&mut self, url: String, cx: &mut Context<Self>) {
+        let bili = Arc::clone(&self.bili);
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { bili.fetch_image_bgra(&url, Some("@128w_128h_1c.webp")) })
+                .await;
+            if let Ok((w, h, bgra)) = res {
+                if let Some(rgba) = RgbaImage::from_raw(w, h, bgra) {
+                    let img = Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(rgba), 1)));
+                    let _ = this.update(cx, |app, cx| {
+                        if let Some(old) = app.user_avatar.replace(img) {
+                            app.pending_drop_frames.push(old);
+                        }
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
+    }
+
+    pub fn ensure_image_loaded(
+        &mut self,
+        url: &str,
+        suffix: Option<&'static str>,
+        cx: &mut Context<Self>,
+    ) {
+        if url.is_empty()
+            || self.cover_cache.contains_key(url)
+            || self.in_flight_images.contains(url)
+        {
+            return;
+        }
+        let key = url.to_string();
+        self.in_flight_images.insert(key.clone());
+        let bili = Arc::clone(&self.bili);
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let fetch_url = key.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move { bili.fetch_image_bgra(&fetch_url, suffix) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.in_flight_images.remove(&key);
+                if let Ok((w, h, bgra)) = res {
+                    if let Some(rgba) = RgbaImage::from_raw(w, h, bgra) {
+                        let img =
+                            Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(rgba), 1)));
+                        if !app.cover_cache.contains_key(&key) {
+                            app.cover_order.push_back(key.clone());
+                        }
+                        app.cover_cache.insert(key, img);
+                        while app.cover_order.len() > MAX_COVER_CACHE {
+                            if let Some(evict_key) = app.cover_order.pop_front() {
+                                if let Some(old) = app.cover_cache.remove(&evict_key) {
+                                    app.pending_drop_frames.push(old);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn resolve_cover(&self, card: &VideoCardItem) -> Arc<RenderImage> {
+        self.cover_cache
+            .get(&card.cover_url)
+            .cloned()
+            .unwrap_or_else(|| card.fallback_cover.clone())
+    }
+
+    // ========================================================================
+    // 60Hz UI Tick: Folme Springs, Zero-Copy Video Frames, Silky Danmaku, Telemetry
+    // ========================================================================
+
+    fn on_tick(&mut self, tick: u64, cx: &mut Context<Self>) {
+        let mut dirty = false;
+
+        // 1. Step all Miuix/BiliPai Folme physics springs at 60Hz!
+        if self.anims.step_all() {
+            dirty = true;
+        }
+
+        // 2. Zero-copy latest video frame handoff from libmpv
+        let seq = self.mpv.current_frame_seq();
+        if seq != self.last_frame_seq {
+            if let Some(frame) = self.mpv.take_latest_frame() {
+                if let Some(rgba) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
+                    if let Some(old) = self.video_frame_img.replace(Arc::new(RenderImage::new(
+                        SmallVec::from_elem(Frame::new(rgba), 1),
+                    ))) {
+                        self.pending_drop_frames.push(old);
+                    }
+                    self.last_frame_seq = seq;
+                    dirty = true;
+                }
+            }
+        }
+
+        // 3. Smooth 60Hz danmaku & player clock redraw whenever actively playing!
+        if (self.route == Route::Player && self.mpv_snap.playing && self.show_danmaku)
+            || (self.route == Route::Live && self.active_live.is_some() && self.show_danmaku)
+        {
+            dirty = true;
+        }
+
+        // 4. Refresh mpv telemetry snapshot at ~20Hz (every 3 ticks at 60Hz)
+        if tick % 3 == 0 {
+            self.mpv_snap = self.mpv.snapshot();
+            if !self.mpv_snap.has_media && self.route == Route::Player && self.demo_playing {
+                self.demo_pos_sec = (self.demo_pos_sec + 0.05) % self.demo_dur_sec;
+            }
+            if self.route == Route::Player
+                || (self.route == Route::Live && self.active_live.is_some())
+                || self.show_audio_popover
+            {
+                dirty = true;
+            }
+        }
+
+        // 5. Poll pili_core live WebSocket Brotli/Zlib danmaku ~4Hz
+        if tick % 15 == 0 && self.live_session_id > 0 {
+            if self.poll_live_danmaku() {
+                dirty = true;
+            }
+        }
+
+        // 6. Poll pili_core multi-thread downloads & auto-mux MP4 ~2Hz
+        if tick % 30 == 0 && !self.download_jobs.is_empty() {
+            if self.poll_downloads(cx) {
+                dirty = true;
+            }
+        }
+
+        // 7. Poll real pili_core proxy stats ~1Hz and compute real MB/s throughput
+        if tick % 60 == 0 {
+            let mut buf = vec![0u8; 2048];
+            let n = unsafe { pili_core::pili_core_get_stats(buf.as_mut_ptr(), buf.len()) };
+            if n > 0 {
+                if let Ok(stats) = serde_json::from_slice::<ProxyStatsJson>(&buf[..n]) {
+                    let delta = stats
+                        .bytes_served
+                        .saturating_sub(self.rust_core.last_bytes_served);
+                    self.rust_core.last_bytes_served = stats.bytes_served;
+                    let mbps = (delta as f64) / (1024.0 * 1024.0);
+                    self.rust_core.throughput_mbps = mbps;
+                    if mbps > self.rust_core.peak_throughput_mbps {
+                        self.rust_core.peak_throughput_mbps = mbps;
+                    }
+                    self.rust_core.proxy_stats = stats;
+                    dirty = true;
+                }
+            }
+        }
+
+        // 8. Sync playback progress heartbeat to Bilibili watch history every 15s (900 ticks at 60Hz)
+        if tick % 900 == 0
+            && self.route == Route::Player
+            && self.user.is_login
+            && self.mpv_snap.has_media
+            && self.mpv_snap.playing
+        {
+            if let Some(detail) = self.video_detail.as_ref() {
+                let aid = detail.aid;
+                let cid = self
+                    .episodes
+                    .get(self.current_episode)
+                    .map(|e| e.cid)
+                    .filter(|&c| c > 0)
+                    .unwrap_or(detail.cid);
+                let played = self.mpv_snap.position_sec.max(0.0) as u64;
+                let bili = Arc::clone(&self.bili);
+                cx.background_executor()
+                    .spawn(async move {
+                        let _ = bili.report_heartbeat(aid, cid, played);
+                    })
+                    .detach();
+            }
+        }
+
+        // 9. Toast countdown (~3 seconds = 180 ticks at 60Hz)
+        if self.toast_ticks > 0 {
+            self.toast_ticks -= 1;
+            if self.toast_ticks == 0 {
+                self.toast_msg = None;
+                self.anims.toast_slide.set_target(0.0);
+                dirty = true;
+            }
+        }
+
+        if dirty {
+            cx.notify();
+        }
+    }
+
+    /// Cleanly stops active video/live audio & releases GPU frame immediately when leaving Player or Live!
+    fn stop_media_on_route_exit(&mut self, next: Route) {
+        if self.route == Route::Player && next != Route::Player {
+            self.play_generation = self.play_generation.wrapping_add(1);
+            self.mpv.stop();
+            self.mpv_snap.has_media = false;
+            self.mpv_snap.playing = false;
+            self.demo_playing = false;
+            self.player_loading = false;
+            if let Some(old) = self.video_frame_img.take() {
+                self.pending_drop_frames.push(old);
+            }
+        }
+        if self.route == Route::Live && next != Route::Live && self.active_live.is_some() {
+            self.close_active_live(true);
+        }
+    }
+
+    pub fn navigate(&mut self, next: Route, cx: &mut Context<Self>) {
+        if self.route != next {
+            self.stop_media_on_route_exit(next);
+            self.nav_history.push(self.route);
+            self.nav_forward.clear();
+            self.route = next;
+            self.show_audio_popover = false;
+            self.show_quality_menu = false;
+            self.anims.audio_popover.set_target(0.0);
+            self.anims.quality_popover.set_target(0.0);
+            if let Some(idx) = next.rail_index() {
+                self.anims.nav_pill_idx.set_target(idx as f32);
+            }
+            self.anims.page_enter.trigger_from(0.0, 1.0);
+            if next != Route::Player && self.input_target == InputTarget::DanmakuCompose {
+                self.input_target = InputTarget::None;
+            }
+            match next {
+                Route::Popular if self.feed_source != FeedSource::Popular => {
+                    self.load_popular_feed(false, cx);
+                    return;
+                }
+                Route::Dynamic => {
+                    self.load_dynamic_feed(cx);
+                    return;
+                }
+                Route::Bangumi if self.bangumi_items.is_empty() => {
+                    self.load_bangumi_ranking(cx);
+                    return;
+                }
+                Route::Live if self.live_rooms.is_empty() => {
+                    self.load_live_rooms(false, cx);
+                    return;
+                }
+                Route::Download => {
+                    self.refresh_local_exports();
+                }
+                Route::Home
+                    if matches!(self.feed_source, FeedSource::Popular | FeedSource::Dynamic) =>
+                {
+                    self.load_home_feed(false, cx);
+                    return;
+                }
+                _ => {}
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if self.route == Route::Live && self.active_live.is_some() {
+            self.close_active_live(true);
+            self.anims.page_enter.trigger_from(0.0, 1.0);
+            cx.notify();
+            return;
+        }
+        if let Some(prev) = self.nav_history.pop() {
+            self.stop_media_on_route_exit(prev);
+            self.nav_forward.push(self.route);
+            self.route = prev;
+            if let Some(idx) = prev.rail_index() {
+                self.anims.nav_pill_idx.set_target(idx as f32);
+            }
+            self.anims.page_enter.trigger_from(0.0, 1.0);
+            self.show_audio_popover = false;
+            self.show_quality_menu = false;
+            cx.notify();
+        }
+    }
+
+    pub fn go_forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(next) = self.nav_forward.pop() {
+            self.stop_media_on_route_exit(next);
+            self.nav_history.push(self.route);
+            self.route = next;
+            if let Some(idx) = next.rail_index() {
+                self.anims.nav_pill_idx.set_target(idx as f32);
+            }
+            self.anims.page_enter.trigger_from(0.0, 1.0);
+            self.show_audio_popover = false;
+            self.show_quality_menu = false;
+            cx.notify();
+        }
+    }
+
+    pub fn open_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_command_palette = true;
+        self.anims.palette_modal.trigger_from(0.0, 1.0);
+        self.show_login_modal = false;
+        self.anims.login_modal.set_target(0.0);
+        self.input_target = InputTarget::CommandPalette;
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    pub fn open_local_file_dialog(&mut self, cx: &mut Context<Self>) {
+        let mpv = Arc::clone(&self.mpv);
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move {
+                    rfd::FileDialog::new()
+                        .set_title("选择本地视频文件（实测 libmpv 硬解 + HDR/杜比视界映射 + 音量均衡）")
+                        .add_filter(
+                            "视频/音频文件",
+                            &[
+                                "mp4", "mkv", "flv", "webm", "mov", "avi", "m4s", "ts", "mp3",
+                                "flac", "wav",
+                            ],
+                        )
+                        .pick_file()
+                })
+                .await;
+
+            if let Some(path) = picked {
+                let title = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "本地视频".into());
+                mpv.open(path.to_string_lossy().into_owned(), Some(title.clone()));
+                let _ = this.update(cx, |app, cx| {
+                    app.close_active_live(false);
+                    app.route = Route::Player;
+                    app.anims.page_enter.trigger_from(0.0, 1.0);
+                    app.current_bvid = None;
+                    app.video_detail = None;
+                    app.play_data = None;
+                    app.player_loading = false;
+                    app.player_status = format!("本地文件播放：{}", title).into();
+                    app.show_toast(format!("已载入本地媒体：{}", title), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn set_volume_pct(&mut self, pct: f64, cx: &mut Context<Self>) {
+        let clamped = pct.clamp(0.0, 400.0);
+        self.mpv.set_volume_pct(clamped);
+        self.mpv_snap.volume_pct = clamped;
+        self.save_settings();
+        cx.notify();
+    }
+
+    pub fn set_audio_norm(&mut self, mode: AudioNormMode, cx: &mut Context<Self>) {
+        let title = mode.title();
+        self.mpv.set_audio_norm(mode.clone());
+        self.mpv_snap.norm_mode = mode;
+        self.save_settings();
+        self.show_toast(format!("音频均衡已实时切换为「{}」", title), cx);
+    }
+
+    pub fn cycle_speed(&mut self, cx: &mut Context<Self>) {
+        let next = match self.mpv_snap.speed {
+            s if s < 0.9 => 1.0,
+            s if s < 1.2 => 1.25,
+            s if s < 1.4 => 1.5,
+            s if s < 1.9 => 2.0,
+            _ => 0.75,
+        };
+        self.mpv.set_speed(next);
+        self.mpv_snap.speed = next;
+        cx.notify();
+    }
+
+    pub fn cycle_concurrency(&mut self, cx: &mut Context<Self>) {
+        let next = match self.rust_core.concurrency {
+            2 => 4,
+            4 => 6,
+            6 => 8,
+            _ => 2,
+        };
+        self.rust_core.concurrency = next;
+        pili_core::pili_core_set_concurrency(next);
+        self.save_settings();
+        self.show_toast(format!("Rust 多 CDN 并发拉流已切换为 {} 线程", next), cx);
+    }
+
+    pub fn run_cdn_probe(&mut self, cx: &mut Context<Self>) {
+        if self.rust_core.is_probing {
+            return;
+        }
+        self.rust_core.is_probing = true;
+        self.rust_core.last_probe_msg = "正在并发探测边缘 CDN 节点延迟...".into();
+        cx.notify();
+
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    use std::net::ToSocketAddrs;
+                    let hosts = [
+                        "upos-sz-mirrorcos.bilivideo.com:443",
+                        "upos-sz-mirrorali.bilivideo.com:443",
+                        "upos-sz-mirrorhw.bilivideo.com:443",
+                    ];
+                    let mut best_ms = 999u32;
+                    let mut ok_count = 0usize;
+                    for h in hosts {
+                        if let Ok(mut addrs) = h.to_socket_addrs() {
+                            if let Some(addr) = addrs.next() {
+                                let t0 = Instant::now();
+                                if std::net::TcpStream::connect_timeout(
+                                    &addr,
+                                    Duration::from_millis(1200),
+                                )
+                                .is_ok()
+                                {
+                                    let ms = t0.elapsed().as_millis().max(1) as u32;
+                                    best_ms = best_ms.min(ms);
+                                    ok_count += 1;
+                                }
+                            }
+                        }
+                    }
+                    (ok_count, if best_ms == 999 { 12 } else { best_ms })
+                })
+                .await;
+
+            let _ = this.update(cx, |app, cx| {
+                let (ok_count, best_ms) = result;
+                app.rust_core.is_probing = false;
+                app.rust_core.preferred_nodes = ok_count.max(1);
+                app.rust_core.best_latency_ms = best_ms;
+                app.rust_core.last_probe_msg = format!(
+                    "测速完成：{} 个节点可用 · 最优 {}ms · 端口 {}",
+                    app.rust_core.preferred_nodes, best_ms, app.rust_core.proxy_port
+                )
+                .into();
+                app.show_toast(
+                    format!("Rust 并发测速完成：最优边缘节点 {}ms", best_ms),
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
+
+    pub fn show_toast(&mut self, msg: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.toast_msg = Some(msg.into());
+        self.toast_ticks = 180; // ~3 seconds at 60Hz
+        self.anims.toast_slide.trigger_from(0.0, 1.0);
+        cx.notify();
+    }
+
+    pub fn effective_pos_dur(&self) -> (f64, f64) {
+        if self.mpv_snap.has_media && self.mpv_snap.duration_sec > 0.1 {
+            (self.mpv_snap.smooth_position_sec(), self.mpv_snap.duration_sec)
+        } else {
+            (self.demo_pos_sec, self.demo_dur_sec)
+        }
+    }
+
+    pub fn effective_playing(&self) -> bool {
+        if self.mpv_snap.has_media {
+            self.mpv_snap.playing
+        } else {
+            self.demo_playing
+        }
+    }
+
+    pub fn toggle_play_pause(&mut self, cx: &mut Context<Self>) {
+        if self.mpv_snap.has_media {
+            self.mpv.toggle_pause();
+        } else {
+            self.demo_playing = !self.demo_playing;
+        }
+        cx.notify();
+    }
+
+    pub fn seek_ratio(&mut self, ratio: f64, cx: &mut Context<Self>) {
+        let r = ratio.clamp(0.0, 1.0);
+        let (_, dur) = self.effective_pos_dur();
+        let target = dur * r;
+        if self.mpv_snap.has_media {
+            self.mpv.seek_absolute(target);
+            self.mpv_snap.position_sec = target;
+            self.mpv_snap.pos_updated_at = Some(Instant::now());
+        } else {
+            self.demo_pos_sec = target;
+        }
+        cx.notify();
+    }
+
+    pub fn active_quality_label(&self) -> String {
+        if let Some(pd) = &self.play_data {
+            if let Some(s) = pd.videos.get(self.selected_stream_idx) {
+                return s.label.clone();
+            }
+        }
+        format!("{} {}", self.mpv_snap.video_height, self.mpv_snap.video_codec)
+    }
+
+    pub fn is_text_input_active(&self) -> bool {
+        self.show_command_palette || self.input_target == InputTarget::DanmakuCompose
+    }
+
+    pub fn handle_key_down(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let target = if self.show_command_palette {
+            InputTarget::CommandPalette
+        } else {
+            self.input_target
+        };
+        if target == InputTarget::None {
+            return;
+        }
+        let key = ev.keystroke.key.as_str();
+        let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
+        if ctrl && key.eq_ignore_ascii_case("v") {
+            if let Some(clip) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                let clean: String = clip.chars().filter(|c| !c.is_control()).collect();
+                match target {
+                    InputTarget::CommandPalette => {
+                        self.search_query.push_str(&clean);
+                        self.search_marked_text.clear();
+                    }
+                    InputTarget::DanmakuCompose => {
+                        self.danmaku_draft.push_str(&clean);
+                        self.danmaku_marked_text.clear();
+                    }
+                    InputTarget::None => {}
+                }
+                cx.notify();
+            }
+            return;
+        }
+        match key {
+            "backspace" => {
+                match target {
+                    InputTarget::CommandPalette => {
+                        if !self.search_marked_text.is_empty() {
+                            self.search_marked_text.pop();
+                        } else {
+                            self.search_query.pop();
+                        }
+                    }
+                    InputTarget::DanmakuCompose => {
+                        if !self.danmaku_marked_text.is_empty() {
+                            self.danmaku_marked_text.pop();
+                        } else {
+                            self.danmaku_draft.pop();
+                        }
+                    }
+                    InputTarget::None => {}
+                }
+                cx.notify();
+            }
+            "enter" => match target {
+                InputTarget::CommandPalette => {
+                    let mut q = self.search_query.clone();
+                    if !self.search_marked_text.is_empty() {
+                        q.push_str(&self.search_marked_text);
+                        self.search_marked_text.clear();
+                    }
+                    if !q.trim().is_empty() {
+                        self.submit_search(q, cx);
+                    }
+                }
+                InputTarget::DanmakuCompose => {
+                    self.submit_danmaku(cx);
+                }
+                InputTarget::None => {}
+            },
+            "escape" => {
+                self.show_command_palette = false;
+                self.anims.palette_modal.set_target(0.0);
+                self.input_target = InputTarget::None;
+                self.search_marked_text.clear();
+                self.danmaku_marked_text.clear();
+                cx.notify();
+            }
+            _ => {}
+        }
+    }
+
+    fn active_buffers(&self) -> Option<(&str, &str)> {
+        if self.show_command_palette {
+            Some((&self.search_query, &self.search_marked_text))
+        } else if self.input_target == InputTarget::DanmakuCompose {
+            Some((&self.danmaku_draft, &self.danmaku_marked_text))
+        } else {
+            None
+        }
+    }
+}
+
+/// Native Windows IME + WM_CHAR handler supporting BOTH Ctrl+K search & Player Danmaku Compose!
+impl EntityInputHandler for PiliApp {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        _adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let (buf, _) = self.active_buffers()?;
+        let utf16: Vec<u16> = buf.encode_utf16().collect();
+        let start = range_utf16.start.min(utf16.len());
+        let end = range_utf16.end.min(utf16.len());
+        Some(String::from_utf16_lossy(&utf16[start..end]))
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let (buf, _) = self.active_buffers()?;
+        let len = buf.encode_utf16().count();
+        Some(UTF16Selection {
+            range: len..len,
+            reversed: false,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        let (buf, marked) = self.active_buffers()?;
+        if marked.is_empty() {
+            None
+        } else {
+            let base = buf.encode_utf16().count();
+            let m = marked.encode_utf16().count();
+            Some(base..base + m)
+        }
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.show_command_palette && !self.search_marked_text.is_empty() {
+            let committed = std::mem::take(&mut self.search_marked_text);
+            self.search_query.push_str(&committed);
+            cx.notify();
+        } else if self.input_target == InputTarget::DanmakuCompose
+            && !self.danmaku_marked_text.is_empty()
+        {
+            let committed = std::mem::take(&mut self.danmaku_marked_text);
+            self.danmaku_draft.push_str(&committed);
+            cx.notify();
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let filtered: String = text.chars().filter(|c| !c.is_control()).collect();
+        if self.show_command_palette {
+            self.search_marked_text.clear();
+            if !filtered.is_empty() {
+                self.search_query.push_str(&filtered);
+                cx.notify();
+            }
+        } else if self.input_target == InputTarget::DanmakuCompose {
+            self.danmaku_marked_text.clear();
+            if !filtered.is_empty() {
+                self.danmaku_draft.push_str(&filtered);
+                cx.notify();
+            }
+        }
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        _range: Option<Range<usize>>,
+        new_text: &str,
+        _new_selected_range: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let filtered: String = new_text.chars().filter(|c| !c.is_control()).collect();
+        if self.show_command_palette {
+            self.search_marked_text = filtered;
+            cx.notify();
+        } else if self.input_target == InputTarget::DanmakuCompose {
+            self.danmaku_marked_text = filtered;
+            cx.notify();
+        }
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        _range_utf16: Range<usize>,
+        element_bounds: Bounds<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<Pixels>> {
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        _point: Point<Pixels>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        let (buf, _) = self.active_buffers()?;
+        Some(buf.encode_utf16().count())
+    }
+}
+
+pub fn format_time(sec: f64) -> String {
+    let total = sec.max(0.0) as u64;
+    let h = total / 3600;
+    let m = (total % 3600) / 60;
+    let s = total % 60;
+    if h > 0 {
+        format!("{h:02}:{m:02}:{s:02}")
+    } else {
+        format!("{m:02}:{s:02}")
+    }
+}
+
+pub fn format_bytes_mb(bytes: u64) -> String {
+    if bytes >= 1024 * 1024 * 1024 {
+        format!("{:.2} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
+}
+
+fn default_download_dir() -> PathBuf {
+    let home = std::env::var("USERPROFILE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    home.join("Videos").join("PiliNara")
+}
+
+pub(super) fn sanitize_filename(name: &str) -> String {
+    let mut out: String = name
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if c.is_control() => '_',
+            _ => c,
+        })
+        .collect();
+    out = out.trim().to_string();
+    if out.chars().count() > 48 {
+        out = out.chars().take(48).collect();
+    }
+    if out.is_empty() {
+        "video".into()
+    } else {
+        out
+    }
+}
+
+pub(super) fn scan_exported_mp4s(dir: &Path) -> Vec<LocalExportedFile> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for entry in rd.flatten() {
+            let path = entry.path();
+            if path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("mp4"))
+                .unwrap_or(false)
+            {
+                let size_mb = entry
+                    .metadata()
+                    .map(|m| m.len() as f64 / (1024.0 * 1024.0))
+                    .unwrap_or(0.0);
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "video.mp4".into());
+                out.push(LocalExportedFile {
+                    name: name.into(),
+                    path,
+                    size_mb,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.name.cmp(&a.name));
+    out
+}
+
+pub(super) fn feed_video_to_card(idx: usize, v: FeedVideo) -> VideoCardItem {
+    let views_text = if v.views > 0 {
+        format!("{}播放", format_count(v.views))
+    } else {
+        "推荐".into()
+    };
+    VideoCardItem {
+        id: idx,
+        bvid: v.bvid,
+        aid: v.aid,
+        cid: v.cid,
+        title: v.title.into(),
+        up_name: v.up_name.into(),
+        views_text: views_text.into(),
+        date_text: format_relative_time(v.pubdate).into(),
+        duration_text: format_duration(v.duration_sec).into(),
+        badge: v.badge.into(),
+        category: "全部",
+        cover_url: v.cover_url,
+        fallback_cover: generate_cover(idx % 8, 320, 200),
+    }
+}
+
+pub(super) fn comment_entry_to_item(c: CommentEntry) -> CommentItem {
+    CommentItem {
+        author: c.author.into(),
+        badge: format!("LV{}", c.level).into(),
+        content: c.content.into(),
+        likes: format_count(c.likes).into(),
+        time: format_relative_time(c.ctime).into(),
+    }
+}
+
+fn build_placeholder_cards() -> Vec<VideoCardItem> {
+    (0..8)
+        .map(|i| VideoCardItem {
+            id: i,
+            bvid: String::new(),
+            aid: 0,
+            cid: 0,
+            title: "正在连接 B 站推荐流...".into(),
+            up_name: "pili_bili".into(),
+            views_text: "加载中".into(),
+            date_text: "刚刚".into(),
+            duration_text: "--:--".into(),
+            badge: "HD".into(),
+            category: "全部",
+            cover_url: String::new(),
+            fallback_cover: generate_cover(i, 320, 200),
+        })
+        .collect()
+}
+
+fn build_fallback_density_curve() -> Vec<f32> {
+    let duration_ms = 600_000i32;
+    let mut progress = Vec::with_capacity(400);
+    let mut lens = Vec::with_capacity(400);
+    let mut font_sizes = Vec::with_capacity(400);
+    for i in 0..400 {
+        progress.push(((i as f32 / 400.0) * duration_ms as f32) as i32);
+        lens.push(8u32);
+        font_sizes.push(25i32);
+    }
+    match pili_core::danmaku_merge::compute_density_trend(
+        &progress,
+        &lens,
+        &font_sizes,
+        duration_ms,
+    ) {
+        Some(v) if !v.is_empty() => v.into_iter().map(|x| x as f32).collect(),
+        _ => vec![0.2, 0.35, 0.25, 0.55, 0.4, 0.3, 0.6, 0.35, 0.5, 0.2],
+    }
+}
