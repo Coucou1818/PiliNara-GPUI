@@ -14,13 +14,16 @@ use pili_mpv::AudioNormMode;
 
 use crate::components::login_modal::render_login_modal;
 use crate::components::nav_rail::render_nav_rail;
+use crate::components::overlays::{render_bangumi_modal, render_context_menu, render_lightbox};
 use crate::components::titlebar::render_titlebar;
 use crate::pages::download::render_download_page;
 use crate::pages::dynamic::render_dynamic_page;
 use crate::pages::home::render_home_page;
+use crate::pages::library::render_library_page;
 use crate::pages::live::render_live_page;
 use crate::pages::player::render_player_page;
 use crate::pages::settings::render_settings_page;
+use crate::pages::space::render_up_space_page;
 use crate::state::{InputTarget, PiliApp, Route, SettingsCategory};
 
 actions!(
@@ -50,8 +53,11 @@ impl Render for PiliApp {
             .flex()
             .flex_col()
             .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                this.handle_key_down(ev, cx);
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_key_down(ev, window, cx);
+            }))
+            .on_key_up(cx.listener(|this, ev: &KeyUpEvent, _, cx| {
+                this.handle_key_up(ev, cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 if this.show_command_palette {
@@ -68,14 +74,24 @@ impl Render for PiliApp {
                     || this.show_audio_popover
                     || this.show_quality_menu
                     || this.show_login_modal
+                    || this.context_menu.is_some()
+                    || this.lightbox_url.is_some()
+                    || this.active_bangumi_modal.is_some()
                     || this.input_target != InputTarget::None
                 {
                     this.show_command_palette = false;
                     this.input_target = InputTarget::None;
                     this.search_marked_text.clear();
                     this.danmaku_marked_text.clear();
+                    this.comment_marked_text.clear();
+                    this.settings_search_marked.clear();
+                    this.up_space_marked.clear();
+                    this.block_keyword_marked.clear();
                     this.show_audio_popover = false;
                     this.show_quality_menu = false;
+                    this.context_menu = None;
+                    this.lightbox_url = None;
+                    this.active_bangumi_modal = None;
                     this.close_login_modal(cx);
                 }
             }))
@@ -91,8 +107,10 @@ impl Render for PiliApp {
             .on_action(|_: &ToggleFullscreen, window, _| {
                 window.toggle_fullscreen();
             })
-            // 1. Frameless 48px Miuix Top Titlebar
-            .child(render_titlebar(self, cx))
+            // 1. Frameless 48px Miuix Top Titlebar (auto-hidden in Mini-Player mode!)
+            .when(!(self.route == Route::Player && self.mini_player_mode), |d| {
+                d.child(render_titlebar(self, cx))
+            })
             // 2. Main Body: 68px Floating Left Rail + Active Route Page
             .child(
                 div()
@@ -100,7 +118,9 @@ impl Render for PiliApp {
                     .w_full()
                     .overflow_hidden()
                     .flex()
-                    .child(render_nav_rail(self, cx))
+                    .when(!(self.route == Route::Player && self.mini_player_mode), |d| {
+                        d.child(render_nav_rail(self, cx))
+                    })
                     .child({
                         let p = self.anims.page_enter.value.clamp(0.0, 1.0);
                         let slide_y = ((1.0 - p) * 14.0).max(0.0);
@@ -113,7 +133,15 @@ impl Render for PiliApp {
                             .pt(px(slide_y))
                             .opacity(0.35 + p * 0.65)
                             .child(match self.route {
-                                Route::Dynamic => render_dynamic_page(self, cx).into_any_element(),
+                                Route::Dynamic => {
+                                    render_dynamic_page(self, window, cx).into_any_element()
+                                }
+                                Route::Library => {
+                                    render_library_page(self, window, cx).into_any_element()
+                                }
+                                Route::UpSpace => {
+                                    render_up_space_page(self, window, cx).into_any_element()
+                                }
                                 Route::Player => render_player_page(self, cx).into_any_element(),
                                 Route::Live => render_live_page(self, cx).into_any_element(),
                                 Route::Download => {
@@ -122,7 +150,7 @@ impl Render for PiliApp {
                                 Route::Settings => {
                                     render_settings_page(self, cx).into_any_element()
                                 }
-                                _ => render_home_page(self, cx).into_any_element(),
+                                _ => render_home_page(self, window, cx).into_any_element(),
                             })
                     }),
             )
@@ -133,6 +161,18 @@ impl Render for PiliApp {
             // 4. Bilibili Web QR Login & Account Modal
             .when(self.show_login_modal, |d| {
                 d.child(render_login_modal(self, cx))
+            })
+            // 5. Bangumi / PGC Direct Detail & Episode Picker Modal
+            .when(self.active_bangumi_modal.is_some(), |d| {
+                d.child(render_bangumi_modal(self, cx))
+            })
+            // 6. Floating Right-Click Context Menu for Video Cards
+            .when_some(self.context_menu.clone(), |d, menu| {
+                d.child(render_context_menu(self, &menu, window, cx))
+            })
+            // 7. Full-Screen Image Lightbox (Comment Pictures & Dynamic Draw Images)
+            .when_some(self.lightbox_url.clone(), |d, url| {
+                d.child(render_lightbox(self, &url, cx))
             })
             // 5. Floating Miuix Toast Pill with Folme Spring Slide
             .when_some(self.toast_msg.clone(), |d, msg| {
