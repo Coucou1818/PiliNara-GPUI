@@ -119,7 +119,7 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                 .gap(px(12.0))
                 .child(match tab {
                     InspectorTab::Intro => render_intro_tab(app, cx).into_any_element(),
-                    InspectorTab::Comments => render_comments_tab(app).into_any_element(),
+                    InspectorTab::Comments => render_comments_tab(app, cx).into_any_element(),
                     InspectorTab::Danmaku => render_danmaku_tab(app, cx).into_any_element(),
                     InspectorTab::Related => render_related_tab(app, cx).into_any_element(),
                     InspectorTab::MediaInfo => render_media_info_tab(app).into_any_element(),
@@ -190,8 +190,9 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
         .flex()
         .flex_col()
         .gap(px(12.0))
-        // Creator card
-        .child(
+        // Creator card (clickable avatar/name opens UP Creator Space!)
+        .child({
+            let up_mid = detail.map(|d| d.up_mid).unwrap_or(0);
             miuix_card(t)
                 .p(px(12.0))
                 .flex()
@@ -199,9 +200,16 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
                 .justify_between()
                 .child(
                     div()
+                        .id("inspector-open-up-space")
                         .flex()
                         .items_center()
                         .gap(px(10.0))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if up_mid > 0 {
+                                this.open_up_space(up_mid, cx);
+                            }
+                        }))
                         .child(
                             div()
                                 .w(px(38.0))
@@ -274,8 +282,8 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
                             this.toggle_follow(cx);
                         }))
                         .child(if app.followed { "已关注" } else { "+ 关注" }),
-                ),
-        )
+                )
+        })
         // Video title + metadata
         .child(
             div()
@@ -581,12 +589,212 @@ fn action_tile(
         )
 }
 
-fn render_comments_tab(app: &PiliApp) -> impl IntoElement {
+fn render_comments_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
     let t = &app.theme;
+    let focused = app.input_target == InputTarget::CommentCompose;
+    let draft = app.comment_draft.clone();
+    let marked = app.comment_marked_text.clone();
+    let has_text = !draft.is_empty() || !marked.is_empty();
+    let entity = cx.entity();
+    let focus_handle = app.focus_handle.clone();
+    let reply_label = app
+        .comment_reply_target
+        .as_ref()
+        .map(|(_, _, who)| who.clone());
+
     div()
         .flex()
         .flex_col()
         .gap(px(10.0))
+        // Header: Hot / New Sort Switch
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .p(px(2.0))
+                        .rounded(px(9.0))
+                        .bg(t.bg_card)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .id("cmt-sort-hot")
+                                .px(px(10.0))
+                                .py(px(3.0))
+                                .rounded(px(7.0))
+                                .bg(if app.comment_sort_hot {
+                                    t.accent_blue
+                                } else {
+                                    Hsla::transparent_black()
+                                })
+                                .text_size(px(11.0))
+                                .text_color(if app.comment_sort_hot {
+                                    rgb(0xFFFFFF).into()
+                                } else {
+                                    t.text_secondary
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_comment_sort(true, cx);
+                                }))
+                                .child("最热"),
+                        )
+                        .child(
+                            div()
+                                .id("cmt-sort-new")
+                                .px(px(10.0))
+                                .py(px(3.0))
+                                .rounded(px(7.0))
+                                .bg(if !app.comment_sort_hot {
+                                    t.accent_blue
+                                } else {
+                                    Hsla::transparent_black()
+                                })
+                                .text_size(px(11.0))
+                                .text_color(if !app.comment_sort_hot {
+                                    rgb(0xFFFFFF).into()
+                                } else {
+                                    t.text_secondary
+                                })
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.set_comment_sort(false, cx);
+                                }))
+                                .child("最新"),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(t.font_mono)
+                        .text_size(px(10.5))
+                        .text_color(t.text_muted)
+                        .child(if app.comment_loading {
+                            "加载中...".into()
+                        } else {
+                            format!("{} 条评论", app.comments.len())
+                        }),
+                ),
+        )
+        // Native IME Comment / Reply Compose Box
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(5.0))
+                .when_some(reply_label, |d, who| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px(px(8.0))
+                            .py(px(3.0))
+                            .rounded(px(8.0))
+                            .bg(t.accent_blue_soft)
+                            .text_size(px(11.0))
+                            .text_color(t.accent_blue)
+                            .child(format!("回复 @{who}"))
+                            .child(
+                                div()
+                                    .id("cmt-cancel-reply")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.comment_reply_target = None;
+                                        cx.notify();
+                                    }))
+                                    .child("× 取消"),
+                            ),
+                    )
+                })
+                .child(
+                    div()
+                        .id("cmt-compose-box")
+                        .relative()
+                        .h(px(38.0))
+                        .px(px(10.0))
+                        .rounded(px(12.0))
+                        .bg(t.bg_card)
+                        .border_1()
+                        .border_color(if focused {
+                            t.accent_blue
+                        } else {
+                            t.border_subtle
+                        })
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(6.0))
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.focus_comment_input(this.comment_reply_target.clone(), window, cx);
+                        }))
+                        .when(focused, |d| {
+                            d.child(div().absolute().inset_0().child(canvas(
+                                |_, _, _| {},
+                                move |bounds, _, window, cx| {
+                                    window.handle_input(
+                                        &focus_handle,
+                                        ElementInputHandler::new(bounds, entity.clone()),
+                                        cx,
+                                    );
+                                },
+                            )))
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                .child(if has_text {
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.0))
+                                        .text_color(t.text_primary)
+                                        .child(draft)
+                                        .when(!marked.is_empty(), |m| {
+                                            m.child(
+                                                div()
+                                                    .text_color(t.accent_cyan)
+                                                    .border_b_1()
+                                                    .border_color(t.accent_cyan)
+                                                    .child(marked),
+                                            )
+                                        })
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(t.text_muted)
+                                        .child("发一条友善的评论（支持中文输入，Enter 发布）...")
+                                        .into_any_element()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("cmt-submit-btn")
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(8.0))
+                                .bg(t.accent_blue)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xFFFFFF))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.submit_comment(cx);
+                                }))
+                                .child("发布"),
+                        ),
+                ),
+        )
         .when(app.comments.is_empty(), |d| {
             d.child(
                 miuix_card(t)
@@ -596,12 +804,21 @@ fn render_comments_tab(app: &PiliApp) -> impl IntoElement {
                     .child("正在拉取热门评论，或当前视频暂无公开热评..."),
             )
         })
-        .children(app.comments.iter().map(|c| {
+        .children(app.comments.iter().enumerate().map(|(idx, c)| {
+            let rpid = c.rpid;
+            let mid = c.mid;
+            let author = c.author.clone();
+            let author_for_reply = c.author.clone();
+            let expanded = app.expanded_sub_rpid == Some(rpid);
+            let timestamps = extract_comment_timestamps(&c.content);
+            let emotes = extract_comment_emotes(&c.content);
+
             miuix_card(t)
+                .id(SharedString::from(format!("cmt-card-{idx}-{rpid}")))
                 .p(px(12.0))
                 .flex()
                 .flex_col()
-                .gap(px(6.0))
+                .gap(px(7.0))
                 .child(
                     div()
                         .flex()
@@ -614,10 +831,18 @@ fn render_comments_tab(app: &PiliApp) -> impl IntoElement {
                                 .gap(px(6.0))
                                 .child(
                                     div()
+                                        .id(SharedString::from(format!("cmt-author-{idx}-{mid}")))
                                         .text_size(px(12.5))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(t.text_primary)
-                                        .child(c.author.clone()),
+                                        .cursor_pointer()
+                                        .hover(|s| s.text_color(t.accent_blue))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if mid > 0 {
+                                                this.open_up_space(mid, cx);
+                                            }
+                                        }))
+                                        .child(author),
                                 )
                                 .child(
                                     div()
@@ -645,14 +870,305 @@ fn render_comments_tab(app: &PiliApp) -> impl IntoElement {
                         .text_color(t.text_secondary)
                         .child(c.content.clone()),
                 )
+                // Bilibili [emote] styled chips + clickable timestamp seek pills (e.g. 03:15)!
+                .when(!timestamps.is_empty() || !emotes.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(5.0))
+                            .children(timestamps.into_iter().enumerate().map(|(ti, (label, sec))| {
+                                let label_osd = label.clone();
+                                div()
+                                    .id(SharedString::from(format!("cmt-ts-{idx}-{ti}")))
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(7.0))
+                                    .bg(t.accent_blue_soft)
+                                    .border_1()
+                                    .border_color(t.accent_blue.opacity(0.6))
+                                    .hover(|s| s.bg(t.accent_blue).text_color(rgb(0xFFFFFF)))
+                                    .font_family(t.font_mono)
+                                    .text_size(px(10.5))
+                                    .text_color(t.accent_blue)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if this.mpv_snap.has_media {
+                                            this.mpv.seek_absolute(sec);
+                                            this.mpv_snap.position_sec = sec;
+                                        } else {
+                                            this.demo_pos_sec = sec;
+                                        }
+                                        this.show_osd(format!("⏱ 空降跳转至 {label_osd}"), None, cx);
+                                    }))
+                                    .child(format!("⏱ {label}"))
+                            }))
+                            .children(emotes.into_iter().map(|em| {
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(1.5))
+                                    .rounded(px(6.0))
+                                    .bg(t.bg_elevated)
+                                    .text_size(px(10.5))
+                                    .text_color(t.accent_cyan)
+                                    .child(em)
+                            })),
+                    )
+                })
+                // Comment attached pictures -> click opens Lightbox preview!
+                .when(!c.pictures.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(c.pictures.iter().enumerate().map(|(pi, pic_url)| {
+                                let url = pic_url.clone();
+                                let img_opt = app.cover_cache.get(pic_url).cloned();
+                                div()
+                                    .id(SharedString::from(format!("cmt-pic-{idx}-{pi}")))
+                                    .w(px(78.0))
+                                    .h(px(58.0))
+                                    .rounded(px(8.0))
+                                    .overflow_hidden()
+                                    .bg(t.bg_elevated)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.open_lightbox(url.clone(), cx);
+                                    }))
+                                    .when_some(img_opt, |el, h| {
+                                        el.child(img(h).w_full().h_full().object_fit(ObjectFit::Cover))
+                                    })
+                            })),
+                    )
+                })
+                // Footer: Like + Reply + Sub-Replies Drawer toggle
                 .child(
                     div()
-                        .font_family(t.font_mono)
-                        .text_size(px(10.5))
-                        .text_color(t.text_muted)
-                        .child(format!("👍 {}", c.likes)),
+                        .flex()
+                        .items_center()
+                        .gap(px(12.0))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("cmt-like-{idx}-{rpid}")))
+                                .font_family(t.font_mono)
+                                .text_size(px(11.0))
+                                .text_color(if c.liked {
+                                    t.accent_blue
+                                } else {
+                                    t.text_muted
+                                })
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(t.accent_blue))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.toggle_comment_like(rpid, cx);
+                                }))
+                                .child(format!("👍 {}", c.likes)),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("cmt-reply-{idx}-{rpid}")))
+                                .text_size(px(11.0))
+                                .text_color(t.text_muted)
+                                .cursor_pointer()
+                                .hover(|s| s.text_color(t.text_primary))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.focus_comment_input(
+                                        Some((rpid, rpid, author_for_reply.clone())),
+                                        window,
+                                        cx,
+                                    );
+                                }))
+                                .child("回复"),
+                        )
+                        .when(c.rcount > 0, |d| {
+                            d.child(
+                                div()
+                                    .id(SharedString::from(format!("cmt-sub-{idx}-{rpid}")))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.accent_blue)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.toggle_sub_replies(rpid, cx);
+                                    }))
+                                    .child(if expanded {
+                                        "收起回复 ⌃".to_string()
+                                    } else {
+                                        format!("查看 {} 条楼中楼 ›", c.rcount)
+                                    }),
+                            )
+                        }),
                 )
+                // Expanded Sub-Replies Drawer!
+                .when(expanded, |d| {
+                    d.child(
+                        div()
+                            .mt(px(4.0))
+                            .p(px(9.0))
+                            .rounded(px(10.0))
+                            .bg(t.bg_elevated)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .flex_col()
+                            .gap(px(8.0))
+                            .when(app.sub_replies_loading, |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .child("正在加载楼中楼回复..."),
+                                )
+                            })
+                            .children(app.sub_replies.iter().enumerate().map(|(si, sub)| {
+                                let sub_rpid = sub.rpid;
+                                let sub_author = sub.author.clone();
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(3.0))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_size(px(11.5))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(t.text_primary)
+                                                    .child(sub.author.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id(SharedString::from(format!(
+                                                        "sub-reply-btn-{idx}-{si}"
+                                                    )))
+                                                    .text_size(px(10.5))
+                                                    .text_color(t.accent_blue)
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(
+                                                        move |this, _, window, cx| {
+                                                            this.focus_comment_input(
+                                                                Some((
+                                                                    rpid,
+                                                                    sub_rpid,
+                                                                    sub_author.clone(),
+                                                                )),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        },
+                                                    ))
+                                                    .child("回复"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(11.5))
+                                            .line_height(px(16.5))
+                                            .text_color(t.text_secondary)
+                                            .child(sub.content.clone()),
+                                    )
+                            })),
+                    )
+                })
         }))
+        .when(app.comment_has_more, |d| {
+            d.child(
+                div()
+                    .id("btn-cmt-load-more")
+                    .h(px(34.0))
+                    .rounded(px(11.0))
+                    .bg(t.bg_card)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .hover(|s| s.bg(t.bg_card_hover).border_color(t.accent_blue))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(12.0))
+                    .text_color(t.text_primary)
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.load_comments_page(true, cx);
+                    }))
+                    .child(if app.comment_loading {
+                        "↻ 加载中..."
+                    } else {
+                        "加载更多评论 ↓"
+                    }),
+            )
+        })
+}
+
+fn extract_comment_timestamps(text: &str) -> Vec<(String, f64)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() && out.len() < 4 {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b':') {
+                i += 1;
+            }
+            let token = &text[start..i];
+            if token.contains(':') {
+                let parts: Vec<u64> = token
+                    .split(':')
+                    .filter_map(|p| p.parse::<u64>().ok())
+                    .collect();
+                let sec = match parts.as_slice() {
+                    [m, s] if *s < 60 => Some(*m * 60 + *s),
+                    [h, m, s] if *m < 60 && *s < 60 => Some(*h * 3600 + *m * 60 + *s),
+                    _ => None,
+                };
+                if let Some(s) = sec {
+                    if !out.iter().any(|(l, _)| l == token) {
+                        out.push((token.to_string(), s as f64));
+                    }
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+fn extract_comment_emotes(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(s) = rest.find('[') {
+        let after = &rest[s + 1..];
+        if let Some(e) = after.find(']') {
+            let tag = &after[..e];
+            let count = tag.chars().count();
+            if count > 0 && count <= 10 && !tag.contains('\n') {
+                let pretty = match tag {
+                    "doge" => "🐶 doge".into(),
+                    "笑哭" => "😂 笑哭".into(),
+                    "脱单doge" => "🐕 脱单doge".into(),
+                    "点赞" | "支持" => "👍 支持".into(),
+                    "妙啊" => "✨ 妙啊".into(),
+                    "吃瓜" => "🍉 吃瓜".into(),
+                    "思考" => "🤔 思考".into(),
+                    "打call" => "🎉 打call".into(),
+                    other => format!("☺ {other}"),
+                };
+                if !out.contains(&pretty) && out.len() < 4 {
+                    out.push(pretty);
+                }
+            }
+            rest = &after[e + 1..];
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 fn render_danmaku_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
@@ -946,4 +1462,3 @@ fn render_media_info_tab(app: &PiliApp) -> impl IntoElement {
                 )
         }))
 }
-
