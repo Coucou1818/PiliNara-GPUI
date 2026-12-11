@@ -1,7 +1,8 @@
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use gpui::*;
-use pili_bili::{extract_bvid, FeedVideo};
+use pili_bili::{extract_bvid, DynamicUpItem, FeedVideo, LiveRoomItem};
 
 use super::{feed_video_to_card, FeedSource, InputTarget, PiliApp, Route};
 
@@ -80,34 +81,183 @@ impl PiliApp {
         .detach();
     }
 
-    pub fn load_dynamic_feed(&mut self, cx: &mut Context<Self>) {
-        self.feed_source = FeedSource::Dynamic;
-        self.feed_loading = true;
-        self.feed_error = None;
+    pub fn load_dynamic_feed(&mut self, refresh_portal: bool, cx: &mut Context<Self>) {
+        self.dynamic_generation = self.dynamic_generation.wrapping_add(1);
+        let gen = self.dynamic_generation;
+        let selected_mid = self.dynamic_selected_mid;
+
+        self.dynamic_loading = true;
+        self.dynamic_loading_more = false;
+        self.dynamic_error = None;
+        self.dynamic_offset = None;
         cx.notify();
 
+        // 1. Fetch followed UP portal list + currently live UPs in parallel when needed
+        if refresh_portal || self.dynamic_ups.is_empty() {
+            let bili_portal = Arc::clone(&self.bili);
+            cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { bili_portal.fetch_dynamic_portal() })
+                    .await;
+                if let Ok(ups) = res {
+                    let _ = this.update(cx, |app, cx| {
+                        let avatar_urls: Vec<String> = ups
+                            .iter()
+                            .take(40)
+                            .map(|u| u.face.clone())
+                            .filter(|u| !u.is_empty())
+                            .collect();
+                        app.dynamic_ups = ups;
+                        for u in avatar_urls {
+                            app.ensure_image_loaded(&u, Some("@128w_128h_1c.webp"), cx);
+                        }
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
+
+        // 2. Fetch dynamic video feed (all or filtered by selected UP mid)
         let bili = Arc::clone(&self.bili);
         cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
             let res = cx
                 .background_executor()
-                .spawn(async move { bili.fetch_dynamic_videos() })
+                .spawn(async move { bili.fetch_dynamic_videos(selected_mid, None) })
                 .await;
             let _ = this.update(cx, |app, cx| {
-                app.feed_loading = false;
+                if app.dynamic_generation != gen {
+                    return;
+                }
+                app.dynamic_loading = false;
                 match res {
-                    Ok(videos) if !videos.is_empty() => app.apply_feed_videos(videos, cx),
-                    Ok(_) => {
-                        app.feed_error = Some("关注动态暂无最新视频投稿".into());
+                    Ok((videos, next_offset)) => {
+                        app.dynamic_offset = next_offset;
+                        let urls: Vec<String> =
+                            videos.iter().map(|v| v.cover_url.clone()).collect();
+                        app.dynamic_cards = videos
+                            .into_iter()
+                            .enumerate()
+                            .map(|(idx, v)| feed_video_to_card(idx, v))
+                            .collect();
+                        for u in urls {
+                            app.ensure_image_loaded(&u, Some("@672w_420h_1c.webp"), cx);
+                        }
+                        if app.dynamic_cards.is_empty() {
+                            app.dynamic_error = Some(if selected_mid.is_some() {
+                                "该 UP 主近期暂无视频投稿动态".into()
+                            } else {
+                                "关注动态暂无最新视频投稿".into()
+                            });
+                        }
                         cx.notify();
                     }
                     Err(e) => {
-                        app.feed_error = Some(e.into());
+                        app.dynamic_error = Some(e.into());
                         cx.notify();
                     }
                 }
             });
         })
         .detach();
+    }
+
+    pub fn select_dynamic_up(&mut self, mid: Option<u64>, cx: &mut Context<Self>) {
+        if self.dynamic_selected_mid == mid && !self.dynamic_cards.is_empty() {
+            return;
+        }
+        self.dynamic_selected_mid = mid;
+        if let Some(target_mid) = mid {
+            if let Some(up) = self.dynamic_ups.iter_mut().find(|u| u.mid == target_mid) {
+                up.has_update = false;
+            }
+        }
+        self.load_dynamic_feed(false, cx);
+    }
+
+    pub fn load_more_dynamic(&mut self, cx: &mut Context<Self>) {
+        if self.dynamic_loading || self.dynamic_loading_more {
+            return;
+        }
+        let Some(offset) = self.dynamic_offset.clone() else {
+            return;
+        };
+        let gen = self.dynamic_generation;
+        let selected_mid = self.dynamic_selected_mid;
+        self.dynamic_loading_more = true;
+        cx.notify();
+
+        let bili = Arc::clone(&self.bili);
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { bili.fetch_dynamic_videos(selected_mid, Some(&offset)) })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                if app.dynamic_generation != gen {
+                    return;
+                }
+                app.dynamic_loading_more = false;
+                match res {
+                    Ok((videos, next_offset)) => {
+                        app.dynamic_offset = next_offset;
+                        let existing: HashSet<String> = app
+                            .dynamic_cards
+                            .iter()
+                            .map(|c| c.bvid.clone())
+                            .collect();
+                        let start_idx = app.dynamic_cards.len();
+                        let mut new_urls = Vec::new();
+                        let mut added = 0usize;
+                        for v in videos {
+                            if existing.contains(&v.bvid) {
+                                continue;
+                            }
+                            new_urls.push(v.cover_url.clone());
+                            app.dynamic_cards
+                                .push(feed_video_to_card(start_idx + added, v));
+                            added += 1;
+                        }
+                        for u in new_urls {
+                            app.ensure_image_loaded(&u, Some("@672w_420h_1c.webp"), cx);
+                        }
+                        if added == 0 {
+                            app.show_toast("已加载全部近期动态视频", cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Err(e) => {
+                        app.show_toast(format!("加载更多动态失败：{e}"), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_dynamic_live_up(&mut self, up: DynamicUpItem, cx: &mut Context<Self>) {
+        if up.live_room_id <= 0 {
+            self.select_dynamic_up(Some(up.mid), cx);
+            return;
+        }
+        self.anims.nav_pill_idx.set_target(4.0);
+        let room = LiveRoomItem {
+            room_id: up.live_room_id,
+            uid: up.mid,
+            title: if up.live_title.is_empty() {
+                format!("{} 的直播间", up.uname)
+            } else {
+                up.live_title
+            },
+            uname: up.uname,
+            face: up.face,
+            cover: String::new(),
+            area_name: "关注开播".into(),
+            online: 0,
+        };
+        self.open_live_room(room, cx);
     }
 
     pub fn load_bangumi_ranking(&mut self, cx: &mut Context<Self>) {

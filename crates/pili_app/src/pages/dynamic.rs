@@ -1,0 +1,783 @@
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use pili_bili::DynamicUpItem;
+
+use crate::components::miuix::{glass_pill, miuix_card};
+use crate::state::PiliApp;
+use crate::theme::{MiuixTheme, UpPanelPosition};
+
+/// Dedicated Miuix / BiliPai Dynamic Feed Page with configurable UP Selector Panel (Top / Left / Right).
+pub fn render_dynamic_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+    let pos = app.dynamic_up_panel_pos;
+
+    match pos {
+        UpPanelPosition::Top => div()
+            .id("dynamic-scroll-top")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_y_scroll()
+            .px(px(22.0))
+            .pb(px(28.0))
+            .pt(px(6.0))
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(render_dynamic_header(app, cx))
+            .when(app.user.is_login || !app.dynamic_ups.is_empty(), |d| {
+                d.child(render_up_banner_top(app, cx))
+            })
+            .child(render_dynamic_feed_body(app, 4, cx))
+            .into_any_element(),
+
+        UpPanelPosition::Left => div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .px(px(16.0))
+            .pb(px(16.0))
+            .pt(px(6.0))
+            .flex()
+            .gap(px(14.0))
+            .child(render_up_sidebar(app, "dynamic-up-rail-left", cx))
+            .child(
+                div()
+                    .id("dynamic-scroll-left-mode")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .pr(px(6.0))
+                    .pb(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(render_dynamic_header(app, cx))
+                    .child(render_dynamic_feed_body(app, 3, cx)),
+            )
+            .into_any_element(),
+
+        UpPanelPosition::Right => div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .overflow_hidden()
+            .px(px(16.0))
+            .pb(px(16.0))
+            .pt(px(6.0))
+            .flex()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .id("dynamic-scroll-right-mode")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .pr(px(6.0))
+                    .pb(px(20.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .child(render_dynamic_header(app, cx))
+                    .child(render_dynamic_feed_body(app, 3, cx)),
+            )
+            .child(render_up_sidebar(app, "dynamic-up-rail-right", cx))
+            .into_any_element(),
+    }
+}
+
+fn render_dynamic_header(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+    let t = &app.theme;
+    let selected_up_name = app.dynamic_selected_mid.and_then(|mid| {
+        app.dynamic_ups
+            .iter()
+            .find(|u| u.mid == mid)
+            .map(|u| u.uname.clone())
+    });
+    let live_count = app.dynamic_ups.iter().filter(|u| u.is_live).count();
+    let current_pos = app.dynamic_up_panel_pos;
+
+    miuix_card(t)
+        .px(px(18.0))
+        .py(px(12.0))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(12.0))
+        // Left: Title + status pills + quick back-to-all chip
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(match &selected_up_name {
+                                    Some(name) => format!("「{name}」的动态投稿"),
+                                    None => "关注 UP 主动态".to_string(),
+                                }),
+                        )
+                        .when(live_count > 0, |d| {
+                            d.child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(7.0))
+                                    .bg(t.accent_pink.opacity(0.18))
+                                    .border_1()
+                                    .border_color(t.accent_pink.opacity(0.5))
+                                    .font_family(t.font_mono)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.accent_pink)
+                                    .child(format!("● {live_count} 位直播中")),
+                            )
+                        })
+                        .when(selected_up_name.is_some(), |d| {
+                            d.child(
+                                div()
+                                    .id("btn-dynamic-all")
+                                    .px(px(9.0))
+                                    .py(px(2.0))
+                                    .rounded(px(8.0))
+                                    .bg(t.accent_blue_soft)
+                                    .border_1()
+                                    .border_color(t.accent_blue)
+                                    .hover(|s| s.bg(t.accent_blue).text_color(rgb(0xFFFFFF)))
+                                    .text_size(px(11.0))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.accent_blue)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.select_dynamic_up(None, cx);
+                                    }))
+                                    .child("← 全部关注"),
+                            )
+                        }),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(t.text_secondary)
+                        .child(if app.user.is_login {
+                            format!(
+                                "已加载 {} 位关注 UP 主 · 点击头像筛选投稿，点击粉色 LIVE 标签直达直播间",
+                                app.dynamic_ups.len()
+                            )
+                        } else {
+                            "当前未登录，点击右侧按钮扫码登录即可解锁专属关注 UP 栏与动态时间线"
+                                .to_string()
+                        }),
+                ),
+        )
+        // Right: Quick 3-position Miuix segmented switch (Top / Left / Right) + Refresh / Login
+        .child(
+            div()
+                .flex_shrink_0()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .p(px(3.0))
+                        .rounded(px(11.0))
+                        .bg(t.bg_elevated)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex()
+                        .items_center()
+                        .gap(px(2.0))
+                        .children(UpPanelPosition::ALL.into_iter().map(|pos| {
+                            let active = pos == current_pos;
+                            let bg = if active {
+                                t.accent_blue
+                            } else {
+                                Hsla::transparent_black()
+                            };
+                            let fg = if active {
+                                rgb(0xFFFFFF).into()
+                            } else {
+                                t.text_secondary
+                            };
+                            div()
+                                .id(SharedString::from(format!("dyn-pos-{}", pos.short_label())))
+                                .h(px(26.0))
+                                .px(px(10.0))
+                                .rounded(px(8.0))
+                                .bg(bg)
+                                .hover(move |s| {
+                                    if active {
+                                        s.bg(t.accent_blue)
+                                    } else {
+                                        s.bg(t.bg_card_hover)
+                                    }
+                                })
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.5))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(fg)
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_dynamic_up_panel_pos(pos, cx);
+                                }))
+                                .child(pos.short_label())
+                        })),
+                )
+                .child(
+                    div()
+                        .id("btn-dynamic-refresh")
+                        .h(px(32.0))
+                        .px(px(13.0))
+                        .rounded(px(10.0))
+                        .bg(t.accent_blue)
+                        .hover(|s| s.opacity(0.9))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(0xFFFFFF))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if this.user.is_login {
+                                this.load_dynamic_feed(true, cx);
+                            } else {
+                                this.open_login_modal(cx);
+                            }
+                        }))
+                        .child(if !app.user.is_login {
+                            "🔑 扫码登录"
+                        } else if app.dynamic_loading {
+                            "↻ 同步中..."
+                        } else {
+                            "↻ 刷新动态"
+                        }),
+                ),
+        )
+}
+
+/// Top horizontal scrollable followed UP banner (Miuix rounded surface card).
+fn render_up_banner_top(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
+    let t = &app.theme;
+    let all_active = app.dynamic_selected_mid.is_none();
+
+    miuix_card(t)
+        .w_full()
+        .px(px(12.0))
+        .py(px(10.0))
+        .child(
+            div()
+                .id("dynamic-up-strip-top")
+                .w_full()
+                .overflow_x_scroll()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                // "全部" chip
+                .child(render_all_up_item(all_active, true, t, cx))
+                // Followed UPs
+                .children(app.dynamic_ups.iter().enumerate().map(|(idx, up)| {
+                    let active = app.dynamic_selected_mid == Some(up.mid);
+                    render_up_item(idx, up, active, true, app, cx)
+                })),
+        )
+}
+
+/// Left or Right vertical scrollable followed UP dock panel (114px fixed width).
+fn render_up_sidebar(
+    app: &PiliApp,
+    scroll_id: &'static str,
+    cx: &mut Context<PiliApp>,
+) -> impl IntoElement {
+    let t = &app.theme;
+    let all_active = app.dynamic_selected_mid.is_none();
+
+    div()
+        .w(px(114.0))
+        .flex_shrink_0()
+        .h_full()
+        .rounded(px(20.0))
+        .bg(t.bg_surface)
+        .border_1()
+        .border_color(t.border_subtle)
+        .p(px(8.0))
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .px(px(6.0))
+                .pt(px(2.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("关注 UP"),
+                )
+                .child(
+                    div()
+                        .font_family(t.font_mono)
+                        .text_size(px(10.0))
+                        .text_color(t.text_muted)
+                        .child(format!("{}", app.dynamic_ups.len())),
+                ),
+        )
+        .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+        .child(
+            div()
+                .id(scroll_id)
+                .flex_1()
+                .w_full()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .child(render_all_up_item(all_active, false, t, cx))
+                .children(app.dynamic_ups.iter().enumerate().map(|(idx, up)| {
+                    let active = app.dynamic_selected_mid == Some(up.mid);
+                    render_up_item(idx, up, active, false, app, cx)
+                })),
+        )
+}
+
+fn render_all_up_item(
+    active: bool,
+    horizontal: bool,
+    t: &MiuixTheme,
+    cx: &mut Context<PiliApp>,
+) -> impl IntoElement {
+    let bg = if active {
+        t.accent_blue_soft
+    } else {
+        Hsla::transparent_black()
+    };
+    let border_col = if active {
+        t.accent_blue
+    } else {
+        Hsla::transparent_black()
+    };
+
+    div()
+        .id(if horizontal {
+            "dyn-up-all-top"
+        } else {
+            "dyn-up-all-side"
+        })
+        .when(horizontal, |d| d.w(px(76.0)).flex_shrink_0())
+        .when(!horizontal, |d| d.w_full())
+        .py(px(7.0))
+        .px(px(4.0))
+        .rounded(px(14.0))
+        .bg(bg)
+        .border_1()
+        .border_color(border_col)
+        .hover(|s| s.bg(t.bg_card_hover))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.select_dynamic_up(None, cx);
+        }))
+        .child(
+            div()
+                .w(px(44.0))
+                .h(px(44.0))
+                .rounded_full()
+                .bg(linear_gradient(
+                    135.0,
+                    linear_color_stop(t.accent_blue, 0.0),
+                    linear_color_stop(t.accent_cyan, 1.0),
+                ))
+                .border_2()
+                .border_color(if active {
+                    rgb(0xFFFFFF).into()
+                } else {
+                    Hsla::transparent_black()
+                })
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(16.0))
+                .font_weight(FontWeight::BOLD)
+                .text_color(rgb(0xFFFFFF))
+                .child("全"),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                })
+                .child("全部动态"),
+        )
+}
+
+fn render_up_item(
+    idx: usize,
+    up: &DynamicUpItem,
+    active: bool,
+    horizontal: bool,
+    app: &PiliApp,
+    cx: &mut Context<PiliApp>,
+) -> impl IntoElement {
+    let t = &app.theme;
+    let mid = up.mid;
+    let avatar = app.cover_cache.get(&up.face).cloned();
+    let short_name = truncate_chars(&up.uname, if horizontal { 5 } else { 6 });
+    let initial = up.uname.chars().next().unwrap_or('U').to_string();
+    let is_live = up.is_live;
+    let has_update = up.has_update;
+    let live_up_clone = up.clone();
+
+    let bg = if active {
+        t.accent_blue_soft
+    } else {
+        Hsla::transparent_black()
+    };
+    let ring_col = if active {
+        t.accent_blue
+    } else if is_live {
+        t.accent_pink
+    } else {
+        t.border_subtle
+    };
+
+    div()
+        .id(SharedString::from(format!(
+            "dyn-up-{}-{idx}-{mid}",
+            if horizontal { "h" } else { "v" }
+        )))
+        .when(horizontal, |d| d.w(px(76.0)).flex_shrink_0())
+        .when(!horizontal, |d| d.w_full())
+        .py(px(7.0))
+        .px(px(4.0))
+        .rounded(px(14.0))
+        .bg(bg)
+        .border_1()
+        .border_color(if active {
+            t.accent_blue
+        } else {
+            Hsla::transparent_black()
+        })
+        .hover(|s| s.bg(t.bg_card_hover))
+        .flex()
+        .flex_col()
+        .items_center()
+        .gap(px(6.0))
+        .cursor_pointer()
+        .on_click(cx.listener(move |this, _, _, cx| {
+            this.select_dynamic_up(Some(mid), cx);
+        }))
+        // Circular avatar + unread red dot + live badge
+        .child(
+            div()
+                .relative()
+                .w(px(44.0))
+                .h(px(44.0))
+                .child(
+                    div()
+                        .w(px(44.0))
+                        .h(px(44.0))
+                        .rounded_full()
+                        .overflow_hidden()
+                        .bg(t.bg_elevated)
+                        .border_2()
+                        .border_color(ring_col)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(if let Some(img_handle) = avatar {
+                            img(img_handle)
+                                .w_full()
+                                .h_full()
+                                .object_fit(ObjectFit::Cover)
+                                .into_any_element()
+                        } else {
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(t.text_secondary)
+                                .child(initial)
+                                .into_any_element()
+                        }),
+                )
+                // Unread update dot
+                .when(has_update && !is_live, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(0.0))
+                            .right(px(0.0))
+                            .w(px(10.0))
+                            .h(px(10.0))
+                            .rounded_full()
+                            .bg(t.accent_pink)
+                            .border_2()
+                            .border_color(t.bg_surface),
+                    )
+                })
+                // Clickable pink LIVE badge -> jumps directly to live room
+                .when(is_live, |d| {
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("dyn-live-jump-{mid}")))
+                            .absolute()
+                            .bottom(px(-3.0))
+                            .left(px(4.0))
+                            .right(px(4.0))
+                            .h(px(15.0))
+                            .rounded(px(7.0))
+                            .bg(t.accent_pink)
+                            .hover(|s| s.opacity(0.9))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(t.font_mono)
+                            .text_size(px(8.5))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xFFFFFF))
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.open_dynamic_live_up(live_up_clone.clone(), cx);
+                            }))
+                            .child("LIVE"),
+                    )
+                }),
+        )
+        // Truncated UP name
+        .child(
+            div()
+                .text_size(px(11.0))
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    t.text_primary
+                } else {
+                    t.text_secondary
+                })
+                .child(short_name),
+        )
+}
+
+fn render_dynamic_feed_body(
+    app: &PiliApp,
+    cols: u16,
+    cx: &mut Context<PiliApp>,
+) -> impl IntoElement {
+    let t = &app.theme;
+
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        // Error or login prompt card
+        .when_some(app.dynamic_error.clone(), |d, err| {
+            d.child(
+                miuix_card(t)
+                    .px(px(16.0))
+                    .py(px(12.0))
+                    .border_color(rgba(0xE11D4866))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(0xFB7185))
+                            .child(err),
+                    )
+                    .child(
+                        div()
+                            .id("btn-retry-dynamic")
+                            .px(px(12.0))
+                            .py(px(5.0))
+                            .rounded(px(9.0))
+                            .bg(t.accent_blue)
+                            .text_size(px(12.0))
+                            .text_color(rgb(0xFFFFFF))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.user.is_login {
+                                    this.load_dynamic_feed(true, cx);
+                                } else {
+                                    this.open_login_modal(cx);
+                                }
+                            }))
+                            .child(if app.user.is_login { "重试" } else { "去扫码登录" }),
+                    ),
+            )
+        })
+        // Responsive 4-column (Top bar) or 3-column (Left/Right dock) Miuix Video Card Grid
+        .when(!app.dynamic_cards.is_empty(), |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .grid()
+                    .grid_cols(cols)
+                    .gap(px(16.0))
+                    .children(app.dynamic_cards.iter().enumerate().map(|(idx, card)| {
+                        let cover = app.resolve_cover(card);
+                        let bvid = card.bvid.clone();
+                        let cid = card.cid;
+                        let title = card.title.clone();
+                        let up_name = card.up_name.clone();
+                        let views_text = card.views_text.clone();
+                        let date_text = card.date_text.clone();
+                        let duration_text = card.duration_text.clone();
+                        let badge = card.badge.clone();
+
+                        miuix_card(t)
+                            .id(SharedString::from(format!("dyn-video-card-{idx}")))
+                            .p(px(10.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .cursor_pointer()
+                            .hover(|s| s.bg(t.bg_card_hover).border_color(t.border_glass))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !bvid.is_empty() {
+                                    this.open_bili_video_fast(bvid.clone(), cid, cx);
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .relative()
+                                    .w_full()
+                                    .h(px(156.0))
+                                    .rounded(px(13.0))
+                                    .overflow_hidden()
+                                    .bg(t.bg_elevated)
+                                    .child(
+                                        img(cover)
+                                            .w_full()
+                                            .h_full()
+                                            .object_fit(ObjectFit::Cover),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .left(px(8.0))
+                                            .bottom(px(8.0))
+                                            .child(glass_pill(duration_text, t, true)),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .right(px(8.0))
+                                            .bottom(px(8.0))
+                                            .child(glass_pill(badge, t, true)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px(px(2.0))
+                                    .h(px(40.0))
+                                    .overflow_hidden()
+                                    .text_size(px(13.5))
+                                    .line_height(px(20.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .px(px(2.0))
+                                    .pb(px(2.0))
+                                    .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.0))
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_muted)
+                                    .child(up_name)
+                                    .child("·")
+                                    .child(views_text)
+                                    .child("·")
+                                    .child(date_text),
+                            )
+                    })),
+            )
+        })
+        // Load more pagination pill
+        .when(app.dynamic_offset.is_some(), |d| {
+            d.child(
+                div()
+                    .w_full()
+                    .pt(px(4.0))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id("btn-dynamic-load-more")
+                            .h(px(38.0))
+                            .px(px(24.0))
+                            .rounded(px(14.0))
+                            .bg(t.bg_card)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .hover(|s| s.bg(t.bg_card_hover).border_color(t.accent_blue))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(t.text_primary)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.load_more_dynamic(cx);
+                            }))
+                            .child(if app.dynamic_loading_more {
+                                "↻ 正在加载更多动态..."
+                            } else {
+                                "加载更多动态 ↓"
+                            }),
+                    ),
+            )
+        })
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let mut chars = s.chars();
+    let taken: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{taken}…")
+    } else {
+        taken
+    }
+}
