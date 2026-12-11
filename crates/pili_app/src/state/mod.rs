@@ -12,8 +12,8 @@ use gpui::*;
 use image::{Frame, RgbaImage};
 use pili_bili::{
     format_count, format_duration, format_relative_time, BangumiRankItem, BiliClient, CommentEntry,
-    DanmakuEntry, FeedVideo, LivePlayInfo, LiveRoomItem, PlayUrlData, QrPollState, QrSession,
-    UserProfile, VideoDetail,
+    DanmakuEntry, DynamicUpItem, FeedVideo, LivePlayInfo, LiveRoomItem, PlayUrlData, QrPollState,
+    QrSession, UserProfile, VideoDetail,
 };
 use pili_mpv::{AudioNormMode, MpvEngine, MpvSnapshot};
 use serde::Deserialize;
@@ -22,9 +22,9 @@ use smallvec::SmallVec;
 use crate::anim::FolmeSpring;
 use crate::covers::{generate_cover, generate_stage_backdrop};
 use crate::danmaku::{schedule_danmaku, ScheduledDanmaku};
-use crate::theme::{MiuixTheme, PersistedSettings, ThemeAccent};
+use crate::theme::{MiuixTheme, PersistedSettings, ThemeAccent, UpPanelPosition};
 
-const MAX_COVER_CACHE: usize = 96;
+const MAX_COVER_CACHE: usize = 160;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -89,7 +89,6 @@ pub enum SettingsCategory {
 pub enum FeedSource {
     Recommend,
     Popular,
-    Dynamic,
     Search(String),
 }
 
@@ -327,7 +326,7 @@ pub struct PiliApp {
     pub cover_order: VecDeque<String>,
     pub in_flight_images: HashSet<String>,
 
-    // Home / Popular / Dynamic / Search / Bangumi state
+    // Home / Popular / Search / Bangumi state
     pub feed_source: FeedSource,
     pub feed_loading: bool,
     pub feed_error: Option<SharedString>,
@@ -338,6 +337,17 @@ pub struct PiliApp {
     pub cards: Vec<VideoCardItem>,
     pub bangumi_items: Vec<BangumiRankItem>,
     pub bangumi_loading: bool,
+
+    // Dedicated Dynamic Page state (Followed UP panel + filtered timeline + pagination)
+    pub dynamic_up_panel_pos: UpPanelPosition,
+    pub dynamic_ups: Vec<DynamicUpItem>,
+    pub dynamic_selected_mid: Option<u64>,
+    pub dynamic_cards: Vec<VideoCardItem>,
+    pub dynamic_offset: Option<String>,
+    pub dynamic_loading: bool,
+    pub dynamic_loading_more: bool,
+    pub dynamic_error: Option<SharedString>,
+    pub dynamic_generation: u64,
 
     // Live Plaza + Active Live Room + Rust High-Concurrency Live Danmaku Engine
     pub live_rooms: Vec<LiveRoomItem>,
@@ -513,6 +523,15 @@ impl PiliApp {
             cards,
             bangumi_items: Vec::new(),
             bangumi_loading: false,
+            dynamic_up_panel_pos: saved.dynamic_up_panel_pos,
+            dynamic_ups: Vec::new(),
+            dynamic_selected_mid: None,
+            dynamic_cards: Vec::new(),
+            dynamic_offset: None,
+            dynamic_loading: false,
+            dynamic_loading_more: false,
+            dynamic_error: None,
+            dynamic_generation: 0,
             live_rooms: Vec::new(),
             live_page: 1,
             live_loading: false,
@@ -598,8 +617,18 @@ impl PiliApp {
             volume_pct: self.mpv_snap.volume_pct,
             norm_mode,
             liquid_tint: self.theme.liquid_tint,
+            dynamic_up_panel_pos: self.dynamic_up_panel_pos,
         }
         .save();
+    }
+
+    pub fn set_dynamic_up_panel_pos(&mut self, pos: UpPanelPosition, cx: &mut Context<Self>) {
+        if self.dynamic_up_panel_pos == pos {
+            return;
+        }
+        self.dynamic_up_panel_pos = pos;
+        self.save_settings();
+        self.show_toast(format!("动态页 UP 主选择栏已切换至「{}」", pos.label()), cx);
     }
 
     pub fn set_theme_accent(&mut self, accent: ThemeAccent, cx: &mut Context<Self>) {
@@ -944,8 +973,10 @@ impl PiliApp {
                     return;
                 }
                 Route::Dynamic => {
-                    self.load_dynamic_feed(cx);
-                    return;
+                    if self.dynamic_cards.is_empty() || self.dynamic_ups.is_empty() {
+                        self.load_dynamic_feed(true, cx);
+                        return;
+                    }
                 }
                 Route::Bangumi if self.bangumi_items.is_empty() => {
                     self.load_bangumi_ranking(cx);
@@ -958,9 +989,7 @@ impl PiliApp {
                 Route::Download => {
                     self.refresh_local_exports();
                 }
-                Route::Home
-                    if matches!(self.feed_source, FeedSource::Popular | FeedSource::Dynamic) =>
-                {
+                Route::Home if self.feed_source == FeedSource::Popular => {
                     self.load_home_feed(false, cx);
                     return;
                 }
@@ -1512,6 +1541,11 @@ pub(super) fn feed_video_to_card(idx: usize, v: FeedVideo) -> VideoCardItem {
     } else {
         "推荐".into()
     };
+    let date_text = if !v.pub_time_text.is_empty() {
+        v.pub_time_text
+    } else {
+        format_relative_time(v.pubdate)
+    };
     VideoCardItem {
         id: idx,
         bvid: v.bvid,
@@ -1520,7 +1554,7 @@ pub(super) fn feed_video_to_card(idx: usize, v: FeedVideo) -> VideoCardItem {
         title: v.title.into(),
         up_name: v.up_name.into(),
         views_text: views_text.into(),
-        date_text: format_relative_time(v.pubdate).into(),
+        date_text: date_text.into(),
         duration_text: format_duration(v.duration_sec).into(),
         badge: v.badge.into(),
         category: "全部",

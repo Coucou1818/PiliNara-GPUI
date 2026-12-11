@@ -91,6 +91,42 @@ impl ThemeAccent {
     }
 }
 
+/// Dock position for the followed UP selector panel on the Dynamic page (PiliNara/PiliPlus style).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UpPanelPosition {
+    Top,
+    Left,
+    Right,
+}
+
+impl UpPanelPosition {
+    pub const ALL: [Self; 3] = [Self::Top, Self::Left, Self::Right];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "上方横幅",
+            Self::Left => "左侧栏",
+            Self::Right => "右侧栏",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Top => "上方",
+            Self::Left => "左侧",
+            Self::Right => "右侧",
+        }
+    }
+
+    pub fn desc(self) -> &'static str {
+        match self {
+            Self::Top => "顶部横向滚动头像横幅，下方全宽 4 列视频流",
+            Self::Left => "左侧垂直停靠 UP 列表，右侧 3 列视频流",
+            Self::Right => "主视频流居左，右侧垂直停靠 UP 选择栏",
+        }
+    }
+}
+
 /// Persisted user preferences saved to `%LOCALAPPDATA%\PiliNara-GPUI\settings.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedSettings {
@@ -112,6 +148,8 @@ pub struct PersistedSettings {
     pub norm_mode: String,
     #[serde(default = "default_true")]
     pub liquid_tint: bool,
+    #[serde(default = "default_up_panel_pos")]
+    pub dynamic_up_panel_pos: UpPanelPosition,
 }
 
 fn default_true() -> bool {
@@ -129,6 +167,9 @@ fn default_volume() -> f64 {
 fn default_norm_mode() -> String {
     "dynaudnorm_boost".into()
 }
+fn default_up_panel_pos() -> UpPanelPosition {
+    UpPanelPosition::Top
+}
 
 impl Default for PersistedSettings {
     fn default() -> Self {
@@ -142,6 +183,7 @@ impl Default for PersistedSettings {
             volume_pct: 100.0,
             norm_mode: "dynaudnorm_boost".into(),
             liquid_tint: true,
+            dynamic_up_panel_pos: UpPanelPosition::Top,
         }
     }
 }

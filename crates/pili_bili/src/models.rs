@@ -41,7 +41,19 @@ pub struct FeedVideo {
     pub danmaku_count: u64,
     pub duration_sec: u64,
     pub pubdate: i64,
+    pub pub_time_text: String,
     pub badge: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct DynamicUpItem {
+    pub mid: u64,
+    pub uname: String,
+    pub face: String,
+    pub has_update: bool,
+    pub is_live: bool,
+    pub live_room_id: i64,
+    pub live_title: String,
 }
 
 #[derive(Debug, Clone)]

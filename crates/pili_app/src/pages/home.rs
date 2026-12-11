@@ -20,14 +20,6 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
     };
 
     let route_banner: Option<(&str, &str)> = match app.route {
-        Route::Dynamic => Some((
-            "关注 UP 主最新动态",
-            if app.user.is_login {
-                "实时同步你关注的 UP 主最新投稿，点击卡片立即加速播放"
-            } else {
-                "当前未登录，点击右侧按钮扫码登录即可解锁专属关注动态时间线"
-            },
-        )),
         Route::Popular => Some((
             "综合热门榜单",
             "实时同步 B 站全站综合热门视频，点击任意卡片即刻加速播放",
@@ -142,20 +134,11 @@ pub fn render_home_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEl
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| match this.route {
                                 Route::Popular => this.load_popular_feed(true, cx),
-                                Route::Dynamic => {
-                                    if this.user.is_login {
-                                        this.load_dynamic_feed(cx);
-                                    } else {
-                                        this.open_login_modal(cx);
-                                    }
-                                }
                                 Route::Bangumi => this.load_bangumi_ranking(cx),
                                 _ => this.open_local_file_dialog(cx),
                             }))
                             .child(match app.route {
                                 Route::Popular => "下一页热门",
-                                Route::Dynamic if app.user.is_login => "↻ 刷新动态",
-                                Route::Dynamic => "🔑 扫码登录",
                                 Route::Bangumi => "↻ 刷新番剧榜",
                                 _ => "实测本地视频",
                             }),

@@ -430,6 +430,7 @@ impl BiliClient {
                         danmaku_count: danmaku,
                         duration_sec: duration,
                         pubdate,
+                        pub_time_text: String::new(),
                         badge,
                     });
                 }
@@ -467,6 +468,7 @@ impl BiliClient {
                         danmaku_count: item["stat"]["danmaku"].as_u64().unwrap_or(0),
                         duration_sec: item["duration"].as_u64().unwrap_or(0),
                         pubdate: item["pubdate"].as_i64().unwrap_or(0),
+                        pub_time_text: String::new(),
                         badge: item["rcmd_reason"]["content"]
                             .as_str()
                             .filter(|s| !s.is_empty())
@@ -517,6 +519,7 @@ impl BiliClient {
                         danmaku_count: item["video_review"].as_u64().unwrap_or(0),
                         duration_sec: parse_duration_str(dur_str),
                         pubdate: item["pubdate"].as_i64().unwrap_or(0),
+                        pub_time_text: String::new(),
                         badge: "搜索".into(),
                     });
                 }
@@ -729,6 +732,7 @@ impl BiliClient {
                         danmaku_count: item["stat"]["danmaku"].as_u64().unwrap_or(0),
                         duration_sec: item["duration"].as_u64().unwrap_or(0),
                         pubdate: item["pubdate"].as_i64().unwrap_or(0),
+                        pub_time_text: String::new(),
                         badge: "推荐".into(),
                     });
                 }
