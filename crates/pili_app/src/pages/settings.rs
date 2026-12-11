@@ -4,7 +4,7 @@ use pili_mpv::AudioNormMode;
 
 use crate::components::miuix::{miuix_card, miuix_switch_animated};
 use crate::state::{PiliApp, SettingsCategory};
-use crate::theme::{MiuixTheme, ThemeAccent};
+use crate::theme::{MiuixTheme, ThemeAccent, UpPanelPosition};
 
 /// Settings Center & Rust Acceleration Core Dashboard (1:1 match to Mockup 1).
 pub fn render_settings_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
@@ -762,6 +762,150 @@ fn render_appearance_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                                             t.text_secondary
                                         })
                                         .child(acc.name()),
+                                )
+                        })),
+                ),
+        )
+        // Dynamic Page UP Selector Dock Position Card (Top / Left / Right, PiliNara style)
+        .child(
+            miuix_card(t)
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(14.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .child("动态页 UP 主选择栏位置"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.5))
+                                        .text_color(t.text_muted)
+                                        .child("支持上方横幅、左侧栏、右侧栏三向停靠，亦可直接在动态页顶部一键切换"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px(px(10.0))
+                                .py(px(4.0))
+                                .rounded(px(9.0))
+                                .bg(t.accent_blue_soft)
+                                .border_1()
+                                .border_color(t.accent_blue)
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.accent_blue)
+                                .child(format!("当前：{}", app.dynamic_up_panel_pos.label())),
+                        ),
+                )
+                .child(
+                    div()
+                        .w_full()
+                        .grid()
+                        .grid_cols(3)
+                        .gap(px(12.0))
+                        .children(UpPanelPosition::ALL.into_iter().map(|pos| {
+                            let active = app.dynamic_up_panel_pos == pos;
+                            let bar_col = if active { t.accent_blue } else { t.text_muted.opacity(0.45) };
+                            let body_col = t.bg_card;
+                            div()
+                                .id(SharedString::from(format!("set-up-pos-{}", pos.short_label())))
+                                .p(px(12.0))
+                                .rounded(px(14.0))
+                                .bg(if active { t.accent_blue_soft } else { t.bg_elevated })
+                                .border_1()
+                                .border_color(if active { t.accent_blue } else { t.border_subtle })
+                                .hover(|s| s.bg(t.bg_card_hover).border_color(t.accent_blue))
+                                .flex()
+                                .flex_col()
+                                .gap(px(10.0))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_dynamic_up_panel_pos(pos, cx);
+                                }))
+                                // Mini layout schematic preview
+                                .child(match pos {
+                                    UpPanelPosition::Top => div()
+                                        .w_full()
+                                        .h(px(44.0))
+                                        .p(px(5.0))
+                                        .rounded(px(9.0))
+                                        .bg(t.bg_surface)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(div().w_full().h(px(10.0)).rounded(px(4.0)).bg(bar_col))
+                                        .child(div().flex_1().w_full().rounded(px(4.0)).bg(body_col))
+                                        .into_any_element(),
+                                    UpPanelPosition::Left => div()
+                                        .w_full()
+                                        .h(px(44.0))
+                                        .p(px(5.0))
+                                        .rounded(px(9.0))
+                                        .bg(t.bg_surface)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .flex()
+                                        .gap(px(4.0))
+                                        .child(div().w(px(22.0)).h_full().rounded(px(4.0)).bg(bar_col))
+                                        .child(div().flex_1().h_full().rounded(px(4.0)).bg(body_col))
+                                        .into_any_element(),
+                                    UpPanelPosition::Right => div()
+                                        .w_full()
+                                        .h(px(44.0))
+                                        .p(px(5.0))
+                                        .rounded(px(9.0))
+                                        .bg(t.bg_surface)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .flex()
+                                        .gap(px(4.0))
+                                        .child(div().flex_1().h_full().rounded(px(4.0)).bg(body_col))
+                                        .child(div().w(px(22.0)).h_full().rounded(px(4.0)).bg(bar_col))
+                                        .into_any_element(),
+                                })
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.0))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(t.text_primary)
+                                                .child(pos.label()),
+                                        )
+                                        .when(active, |d| {
+                                            d.child(
+                                                div()
+                                                    .text_size(px(13.0))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(t.accent_blue)
+                                                    .child("✓"),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(11.0))
+                                        .text_color(t.text_muted)
+                                        .child(pos.desc()),
                                 )
                         })),
                 ),
