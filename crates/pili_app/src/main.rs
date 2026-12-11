@@ -16,6 +16,7 @@ use crate::components::login_modal::render_login_modal;
 use crate::components::nav_rail::render_nav_rail;
 use crate::components::titlebar::render_titlebar;
 use crate::pages::download::render_download_page;
+use crate::pages::dynamic::render_dynamic_page;
 use crate::pages::home::render_home_page;
 use crate::pages::live::render_live_page;
 use crate::pages::player::render_player_page;
@@ -112,6 +113,7 @@ impl Render for PiliApp {
                             .pt(px(slide_y))
                             .opacity(0.35 + p * 0.65)
                             .child(match self.route {
+                                Route::Dynamic => render_dynamic_page(self, cx).into_any_element(),
                                 Route::Player => render_player_page(self, cx).into_any_element(),
                                 Route::Live => render_live_page(self, cx).into_any_element(),
                                 Route::Download => {
