@@ -273,6 +273,20 @@ impl PiliApp {
     /// Launches PlayURL IMMEDIATELY in parallel with VideoDetail when `known_cid > 0`,
     /// cutting Bilibili cold start latency by eliminating serial network waterfalls!
     pub fn open_bili_video_fast(&mut self, bvid: String, known_cid: u64, cx: &mut Context<Self>) {
+        self.open_bili_video_at(bvid, known_cid, 0.0, cx);
+    }
+
+    /// Opens a Bilibili video at an explicit resume timestamp (used by Watch History resume playback!).
+    pub fn open_bili_video_at(
+        &mut self,
+        bvid: String,
+        known_cid: u64,
+        resume_sec: f64,
+        cx: &mut Context<Self>,
+    ) {
+        self.context_menu = None;
+        self.active_pgc_season_id = None;
+        self.active_pgc_episodes.clear();
         self.close_active_live(false);
         self.mpv.stop();
         if let Some(old) = self.video_frame_img.take() {
@@ -298,13 +312,35 @@ impl PiliApp {
         self.danmaku_entries.clear();
         self.scheduled_danmaku.clear();
         self.comments.clear();
+        self.comment_page = 1;
+        self.comment_has_more = false;
+        self.expanded_sub_rpid = None;
+        self.sub_replies.clear();
+        self.comment_reply_target = None;
+        self.sponsor_segments.clear();
+        self.skipped_sponsor_uuids.clear();
+        self.active_sponsor_prompt = None;
+        self.videoshot = None;
+        self.videoshot_sprites.clear();
+        self.videoshot_preview_img = None;
+        self.webmask_timeline = crate::danmaku::WebMaskTimeline::default();
+        self.last_player_mouse_move = std::time::Instant::now();
+        self.anims.controls_alpha.set_target(1.0);
         self.navigate(Route::Player, cx);
 
-        // FAST PATH: if card already gave us `cid`, start PlayURL + Danmaku at t=0ms in parallel!
+        if resume_sec > 5.0 {
+            self.show_toast(
+                format!("已为您断点续播至 {}", super::format_time(resume_sec)),
+                cx,
+            );
+        }
+
+        // FAST PATH: if card already gave us `cid`, start PlayURL + Danmaku + SponsorBlock + VideoShot at t=0ms!
         let mut playurl_started = false;
         if known_cid > 0 {
             playurl_started = true;
-            self.load_episode_media(bvid.clone(), known_cid, 300, 0.0, gen, cx);
+            self.load_episode_media(bvid.clone(), known_cid, 300, resume_sec, gen, cx);
+            self.spawn_player_m4_helpers(bvid.clone(), known_cid, gen, cx);
         }
 
         let bili = Arc::clone(&self.bili);
@@ -370,7 +406,8 @@ impl PiliApp {
                         app.ensure_image_loaded(&cover_url, Some("@960w_540h_1c.webp"), cx);
                         // Only kick off PlayURL if fast path didn't already start with matching cid!
                         if !playurl_started || known_cid != cid {
-                            app.load_episode_media(bvid.clone(), cid, dur_sec, 0.0, gen, cx);
+                            app.load_episode_media(bvid.clone(), cid, dur_sec, resume_sec, gen, cx);
+                            app.spawn_player_m4_helpers(bvid.clone(), cid, gen, cx);
                         }
                         cx.notify();
                     });
@@ -397,20 +434,29 @@ impl PiliApp {
                     })
                     .detach();
 
-                    // Fetch comments and related videos in parallel without blocking playback
+                    // Fetch comments (paged + pictures) and related videos in parallel without blocking playback
                     let bili_c = Arc::clone(&bili);
                     let this_c = this.clone();
                     cx.spawn(async move |cx: &mut AsyncApp| {
                         let res = cx
                             .background_executor()
-                            .spawn(async move { bili_c.fetch_comments(aid) })
+                            .spawn(async move { bili_c.fetch_comments_paged(aid, true, 1) })
                             .await;
-                        if let Ok(list) = res {
+                        if let Ok((list, has_more)) = res {
                             let _ = this_c.update(cx, |app, cx| {
                                 if app.play_generation != gen {
                                     return;
                                 }
+                                let pics: Vec<String> = list
+                                    .iter()
+                                    .flat_map(|c| c.pictures.iter().cloned())
+                                    .collect();
                                 app.comments = list.into_iter().map(comment_entry_to_item).collect();
+                                app.comment_page = 1;
+                                app.comment_has_more = has_more;
+                                for p in pics {
+                                    app.ensure_image_loaded(&p, Some("@320w_220h_1c.webp"), cx);
+                                }
                                 cx.notify();
                             });
                         }
@@ -461,10 +507,12 @@ impl PiliApp {
     ) {
         let bili_p = Arc::clone(&self.bili);
         let bv_p = bvid.clone();
+        let pref_qn = self.preferred_qn;
+        let pref_codec = self.preferred_codec.clone();
         cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
             let res = cx
                 .background_executor()
-                .spawn(async move { bili_p.fetch_playurl(&bv_p, cid, 120) })
+                .spawn(async move { bili_p.fetch_playurl(&bv_p, cid, pref_qn) })
                 .await;
             let _ = this.update(cx, |app, cx| {
                 if app.play_generation != gen {
@@ -473,7 +521,7 @@ impl PiliApp {
                 app.player_loading = false;
                 match res {
                     Ok(play_data) => {
-                        let default_idx = play_data.preferred_default_stream_idx();
+                        let default_idx = play_data.preferred_stream_idx(pref_qn, &pref_codec);
                         app.play_data = Some(play_data);
                         app.selected_stream_idx = default_idx;
                         app.start_current_stream(start_sec, cx);
@@ -489,12 +537,13 @@ impl PiliApp {
 
         let bili_d = Arc::clone(&self.bili);
         let enable_merge = self.rust_core.enable_danmaku_mask;
+        let dm_prefs = self.danmaku_prefs.clone();
         cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
             let res = cx
                 .background_executor()
                 .spawn(async move {
                     let (entries, curve) = bili_d.fetch_danmaku(cid, dur_sec)?;
-                    let scheduled = schedule_danmaku(&entries, enable_merge);
+                    let scheduled = schedule_danmaku(&entries, enable_merge, &dm_prefs);
                     Ok::<_, String>((entries, scheduled, curve))
                 })
                 .await;
@@ -515,7 +564,7 @@ impl PiliApp {
         .detach();
     }
 
-    fn start_current_stream(&mut self, start_sec: f64, cx: &mut Context<Self>) {
+    pub(super) fn start_current_stream(&mut self, start_sec: f64, cx: &mut Context<Self>) {
         let Some(play_data) = self.play_data.as_ref() else {
             return;
         };
@@ -632,6 +681,37 @@ impl PiliApp {
     }
 
     pub fn switch_episode(&mut self, ep_idx: usize, cx: &mut Context<Self>) {
+        // Handle direct PGC Bangumi episode switching cleanly!
+        if let Some(sid) = self.active_pgc_season_id {
+            if !self.active_pgc_episodes.is_empty() && ep_idx < self.active_pgc_episodes.len() {
+                let title = self
+                    .video_detail
+                    .as_ref()
+                    .map(|d| d.title.split(" · ").next().unwrap_or(&d.title).to_string())
+                    .unwrap_or_else(|| "番剧".into());
+                let detail = pili_bili::BangumiDetail {
+                    season_id: sid,
+                    title,
+                    cover: self
+                        .video_detail
+                        .as_ref()
+                        .map(|d| d.cover_url.clone())
+                        .unwrap_or_default(),
+                    evaluate: self
+                        .video_detail
+                        .as_ref()
+                        .map(|d| d.desc.clone())
+                        .unwrap_or_default(),
+                    rating: "9.5".into(),
+                    areas: String::new(),
+                    new_ep_desc: String::new(),
+                    following: false,
+                    episodes: self.active_pgc_episodes.clone(),
+                };
+                self.play_bangumi_episode(detail, ep_idx, cx);
+                return;
+            }
+        }
         let Some(ep) = self.episodes.get(ep_idx).cloned() else {
             return;
         };
@@ -642,7 +722,8 @@ impl PiliApp {
                 let gen = self.play_generation;
                 self.player_loading = true;
                 self.player_status = format!("切换至 {} {}...", ep.code, ep.title).into();
-                self.load_episode_media(bvid, ep.cid, ep.duration_sec, 0.0, gen, cx);
+                self.load_episode_media(bvid.clone(), ep.cid, ep.duration_sec, 0.0, gen, cx);
+                self.spawn_player_m4_helpers(bvid, ep.cid, gen, cx);
                 cx.notify();
                 return;
             }
