@@ -1,5 +1,8 @@
 mod actions;
 mod m4;
+mod m5;
+
+pub use m5::{bcc_json_to_srt, bcc_json_to_vtt};
 
 use std::collections::HashMap;
 use std::io::Read;
