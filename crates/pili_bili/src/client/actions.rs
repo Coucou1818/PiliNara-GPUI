@@ -284,6 +284,9 @@ impl BiliClient {
                     let has_update = item["has_update"].as_bool().unwrap_or(false);
                     if let Some(existing) = out.iter_mut().find(|u| u.mid == mid) {
                         existing.has_update = has_update;
+                        if existing.face.is_empty() {
+                            existing.face = normalize_https(item["face"].as_str().unwrap_or(""));
+                        }
                         continue;
                     }
                     seen.insert(mid);
