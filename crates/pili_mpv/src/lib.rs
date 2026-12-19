@@ -30,6 +30,10 @@ pub struct MpvSnapshot {
     pub error: Option<String>,
     pub has_media: bool,
     pub playing: bool,
+    pub audio_only: bool,
+    pub gpu_hwnd_active: bool,
+    pub sub_delay_sec: f64,
+    pub active_shaders: String,
     pub position_sec: f64,
     pub pos_updated_at: Option<Instant>,
     pub duration_sec: f64,
@@ -61,6 +65,10 @@ impl Default for MpvSnapshot {
             error: None,
             has_media: false,
             playing: false,
+            audio_only: false,
+            gpu_hwnd_active: false,
+            sub_delay_sec: 0.0,
+            active_shaders: String::new(),
             position_sec: 0.0,
             pos_updated_at: None,
             duration_sec: 0.0,
@@ -136,17 +144,30 @@ enum Cmd {
     SetSpeed(f64),
     SetHwdec(String),
     SetHdrTonemap(String),
+    SetAudioOnly(bool),
+    AddSubtitle(String),
+    SetSubDelay(f64),
+    ClearSubtitles,
+    SetGlslShaders(String),
+    ScreenshotToFile(String),
     SetRenderSize(u32, u32),
     Stop,
     Shutdown,
 }
 
-pub struct MpvEngine {
+#[derive(Default)]
+struct WorkerSlot {
     tx: Option<Sender<Cmd>>,
+    thread: Option<JoinHandle<()>>,
+    gpu_hwnd: Option<isize>,
+}
+
+pub struct MpvEngine {
+    worker: Mutex<WorkerSlot>,
     snapshot: Arc<Mutex<MpvSnapshot>>,
     latest_frame: Arc<Mutex<Option<VideoFrame>>>,
     frame_seq: Arc<AtomicU64>,
-    _thread: Option<JoinHandle<()>>,
+    cached_shaders: Mutex<String>,
 }
 
 struct RenderWakeFlag(AtomicBool);
@@ -160,48 +181,93 @@ unsafe extern "C" fn on_render_update(ctx: *mut c_void) {
 
 impl MpvEngine {
     pub fn start() -> Self {
-        let snapshot = Arc::new(Mutex::new(MpvSnapshot::default()));
-        let latest_frame = Arc::new(Mutex::new(None));
-        let frame_seq = Arc::new(AtomicU64::new(0));
+        let engine = Self {
+            worker: Mutex::new(WorkerSlot::default()),
+            snapshot: Arc::new(Mutex::new(MpvSnapshot::default())),
+            latest_frame: Arc::new(Mutex::new(None)),
+            frame_seq: Arc::new(AtomicU64::new(0)),
+            cached_shaders: Mutex::new(String::new()),
+        };
+        engine.restart_backend(None);
+        engine
+    }
+
+    /// Switches seamlessly between GPUI SW `RenderImage` mode (`None`) and zero-copy Win32 child `HWND`
+    /// `vo=gpu` + `gpu-api=d3d11` mode (`Some(hwnd_raw)`), preserving audio, hwdec, HDR curve & shaders.
+    pub fn restart_backend(&self, gpu_child_hwnd: Option<isize>) {
+        let (prev_tx, prev_thread, prev_hwnd) = {
+            let mut w = self.worker.lock();
+            if w.gpu_hwnd == gpu_child_hwnd && w.tx.is_some() {
+                return;
+            }
+            (w.tx.take(), w.thread.take(), w.gpu_hwnd)
+        };
+        if let Some(tx) = prev_tx {
+            let _ = tx.send(Cmd::Shutdown);
+        }
+        if let Some(jh) = prev_thread {
+            let _ = jh.join();
+        }
+        let _ = prev_hwnd;
 
         let (lib, dll_path) = match MpvLib::load() {
             Ok(v) => v,
             Err(err) => {
-                snapshot.lock().error = Some(err);
-                return Self {
-                    tx: None,
-                    snapshot,
-                    latest_frame,
-                    frame_seq,
-                    _thread: None,
-                };
+                self.snapshot.lock().error = Some(err);
+                return;
             }
         };
 
-        {
-            let mut s = snapshot.lock();
+        let (saved_norm, saved_vol, saved_hwdec, saved_curve, saved_audio_only) = {
+            let mut s = self.snapshot.lock();
             s.available = true;
             s.dll_path = Some(dll_path.display().to_string());
-        }
+            s.gpu_hwnd_active = gpu_child_hwnd.is_some();
+            s.has_media = false;
+            s.playing = false;
+            (
+                s.norm_mode.clone(),
+                s.volume_pct,
+                s.hwdec_pref.clone(),
+                s.hdr_tonemap_curve.clone(),
+                s.audio_only,
+            )
+        };
+        *self.latest_frame.lock() = None;
 
         let (tx, rx) = mpsc::channel::<Cmd>();
-        let snap_bg = Arc::clone(&snapshot);
-        let frame_bg = Arc::clone(&latest_frame);
-        let seq_bg = Arc::clone(&frame_seq);
+        let snap_bg = Arc::clone(&self.snapshot);
+        let frame_bg = Arc::clone(&self.latest_frame);
+        let seq_bg = Arc::clone(&self.frame_seq);
+        let initial_shaders = self.cached_shaders.lock().clone();
+
+        let _ = tx.send(Cmd::SetNorm(saved_norm));
+        let _ = tx.send(Cmd::SetVolume(saved_vol));
+        let _ = tx.send(Cmd::SetHwdec(saved_hwdec));
+        let _ = tx.send(Cmd::SetHdrTonemap(saved_curve));
+        if saved_audio_only {
+            let _ = tx.send(Cmd::SetAudioOnly(true));
+        }
+        if gpu_child_hwnd.is_some() && !initial_shaders.is_empty() {
+            let _ = tx.send(Cmd::SetGlslShaders(initial_shaders));
+        }
 
         let handle = thread::Builder::new()
             .name("pili-mpv-worker".into())
             .spawn(move || {
-                run_mpv_loop(lib, rx, snap_bg, frame_bg, seq_bg);
+                run_mpv_loop(lib, rx, snap_bg, frame_bg, seq_bg, gpu_child_hwnd);
             })
             .ok();
 
-        Self {
-            tx: Some(tx),
-            snapshot,
-            latest_frame,
-            frame_seq,
-            _thread: handle,
+        let mut w = self.worker.lock();
+        w.tx = Some(tx);
+        w.thread = handle;
+        w.gpu_hwnd = gpu_child_hwnd;
+    }
+
+    fn send(&self, cmd: Cmd) {
+        if let Some(tx) = self.worker.lock().tx.as_ref() {
+            let _ = tx.send(cmd);
         }
     }
 
@@ -227,54 +293,40 @@ impl MpvEngine {
         loudnorm_override: Option<String>,
         hint_hdr_dovi: bool,
     ) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::Open {
-                uri: uri.into(),
-                title,
-                start_sec: start_sec.max(0.0),
-                loudnorm_override,
-                hint_hdr_dovi,
-            });
-        }
+        self.send(Cmd::Open {
+            uri: uri.into(),
+            title,
+            start_sec: start_sec.max(0.0),
+            loudnorm_override,
+            hint_hdr_dovi,
+        });
     }
 
     pub fn set_loudnorm_override(&self, graph: Option<String>) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetLoudnormOverride(graph));
-        }
+        self.send(Cmd::SetLoudnormOverride(graph));
     }
 
     pub fn set_pause(&self, paused: bool) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetPause(paused));
-        }
+        self.send(Cmd::SetPause(paused));
     }
 
     pub fn toggle_pause(&self) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::TogglePause);
-        }
+        self.send(Cmd::TogglePause);
     }
 
     pub fn seek_absolute(&self, sec: f64) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SeekAbs(sec.max(0.0)));
-        }
+        self.send(Cmd::SeekAbs(sec.max(0.0)));
     }
 
     pub fn set_volume_pct(&self, pct: f64) {
         let clamped = pct.clamp(0.0, 400.0);
         self.snapshot.lock().volume_pct = clamped;
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetVolume(clamped));
-        }
+        self.send(Cmd::SetVolume(clamped));
     }
 
     pub fn set_mute(&self, muted: bool) {
         self.snapshot.lock().muted = muted;
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetMute(muted));
-        }
+        self.send(Cmd::SetMute(muted));
     }
 
     pub fn toggle_mute(&self) -> bool {
@@ -283,53 +335,82 @@ impl MpvEngine {
             s.muted = !s.muted;
             s.muted
         };
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetMute(next));
-        }
+        self.send(Cmd::SetMute(next));
         next
     }
 
     pub fn set_hwdec(&self, mode: impl Into<String>) {
         let m = mode.into();
         self.snapshot.lock().hwdec_pref = m.clone();
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetHwdec(m));
-        }
+        self.send(Cmd::SetHwdec(m));
     }
 
     pub fn set_hdr_tonemap(&self, curve: impl Into<String>) {
         let c = curve.into();
         self.snapshot.lock().hdr_tonemap_curve = c.clone();
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetHdrTonemap(c));
+        self.send(Cmd::SetHdrTonemap(c));
+    }
+
+    /// M5-B: Enables or disables audio-only podcast mode (`vid=no` to free video decode/VRAM).
+    pub fn set_audio_only(&self, enabled: bool) {
+        self.snapshot.lock().audio_only = enabled;
+        if enabled {
+            *self.latest_frame.lock() = None;
         }
+        self.send(Cmd::SetAudioOnly(enabled));
+    }
+
+    /// M5-C: Adds an external subtitle file (SRT / VTT / ASS) and selects it immediately.
+    pub fn add_subtitle(&self, path: impl Into<String>) {
+        self.send(Cmd::AddSubtitle(path.into()));
+    }
+
+    /// M5-C: Sets subtitle sync offset in seconds (e.g. ±0.5s).
+    pub fn set_sub_delay(&self, sec: f64) {
+        self.snapshot.lock().sub_delay_sec = sec;
+        self.send(Cmd::SetSubDelay(sec));
+    }
+
+    pub fn clear_subtitles(&self) {
+        self.snapshot.lock().sub_delay_sec = 0.0;
+        self.send(Cmd::ClearSubtitles);
+    }
+
+    /// M5-D: Applies Anime4K / custom GLSL shader chain (semicolon-separated paths on Windows).
+    /// Only takes visible GPU effect when running in `vo=gpu` + `gpu-api=d3d11` child `HWND` mode.
+    pub fn set_glsl_shaders(&self, shaders_list: impl Into<String>) {
+        let s = shaders_list.into();
+        *self.cached_shaders.lock() = s.clone();
+        self.snapshot.lock().active_shaders = s.clone();
+        self.send(Cmd::SetGlslShaders(s));
+    }
+
+    /// M5-D: Saves current decoded video frame to a file path (used for OCR fallback in GPU `HWND` mode).
+    pub fn screenshot_to_file(&self, path: impl Into<String>) {
+        self.send(Cmd::ScreenshotToFile(path.into()));
     }
 
     pub fn set_audio_norm(&self, mode: AudioNormMode) {
         self.snapshot.lock().norm_mode = mode.clone();
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetNorm(mode));
-        }
+        self.send(Cmd::SetNorm(mode));
     }
 
     pub fn set_speed(&self, speed: f64) {
         let clamped = speed.clamp(0.25, 4.0);
         self.snapshot.lock().speed = clamped;
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetSpeed(clamped));
-        }
+        self.send(Cmd::SetSpeed(clamped));
     }
 
     pub fn set_render_size(&self, w: u32, h: u32) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::SetRenderSize(w.clamp(320, 1920), h.clamp(180, 1080)));
-        }
+        self.send(Cmd::SetRenderSize(w.clamp(320, 1920), h.clamp(180, 1080)));
     }
 
     pub fn stop(&self) {
-        if let Some(tx) = &self.tx {
-            let _ = tx.send(Cmd::Stop);
-        }
+        self.send(Cmd::Stop);
+    }
+
+    pub fn is_gpu_hwnd_mode(&self) -> bool {
+        self.worker.lock().gpu_hwnd.is_some()
     }
 
     pub fn snapshot(&self) -> MpvSnapshot {
@@ -348,8 +429,15 @@ impl MpvEngine {
 
 impl Drop for MpvEngine {
     fn drop(&mut self) {
-        if let Some(tx) = self.tx.take() {
+        let (tx, jh) = {
+            let mut w = self.worker.lock();
+            (w.tx.take(), w.thread.take())
+        };
+        if let Some(tx) = tx {
             let _ = tx.send(Cmd::Shutdown);
+        }
+        if let Some(jh) = jh {
+            let _ = jh.join();
         }
     }
 }
@@ -360,6 +448,7 @@ fn run_mpv_loop(
     snapshot: Arc<Mutex<MpvSnapshot>>,
     latest_frame: Arc<Mutex<Option<VideoFrame>>>,
     frame_seq: Arc<AtomicU64>,
+    gpu_child_hwnd: Option<isize>,
 ) {
     unsafe {
         let ctx = (lib.mpv_create)();
@@ -368,9 +457,22 @@ fn run_mpv_loop(
             return;
         }
 
-        // Core playback, low-latency startup, and verified audio chain options
-        let _ = lib.set_option(ctx, "vo", "libmpv");
-        let _ = lib.set_option(ctx, "hwdec", "auto-copy");
+        let is_gpu_hwnd = gpu_child_hwnd.is_some();
+        if let Some(hwnd) = gpu_child_hwnd {
+            // Zero-copy native Win32 child HWND mode: enables 4K D3D11VA + Anime4K GLSL + libass GPU danmaku!
+            let _ = lib.set_option(ctx, "wid", &hwnd.to_string());
+            let _ = lib.set_option(ctx, "vo", "gpu");
+            let _ = lib.set_option(ctx, "gpu-api", "d3d11");
+            let _ = lib.set_option(ctx, "gpu-context", "d3d11");
+            let _ = lib.set_option(ctx, "hwdec", "d3d11va");
+            let _ = lib.set_option(ctx, "sub-ass", "yes");
+            let _ = lib.set_option(ctx, "target-colorspace-hint", "yes");
+        } else {
+            // Software render context (100% compatible with GPUI RenderImage zero-Z-order composition)
+            let _ = lib.set_option(ctx, "vo", "libmpv");
+            let _ = lib.set_option(ctx, "hwdec", "auto-copy");
+        }
+
         let _ = lib.set_option(ctx, "idle", "yes");
         let _ = lib.set_option(ctx, "keep-open", "yes");
         let _ = lib.set_option(ctx, "volume-max", "400");
@@ -388,7 +490,11 @@ fn run_mpv_loop(
             "demuxer-lavf-o",
             "reconnect=1,reconnect_streamed=1,reconnect_delay_max=2",
         );
-        let _ = lib.set_option(ctx, "user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36");
+        let _ = lib.set_option(
+            ctx,
+            "user-agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        );
         let _ = lib.set_option(ctx, "referrer", "https://www.bilibili.com/");
 
         if (lib.mpv_initialize)(ctx) < 0 {
@@ -397,26 +503,31 @@ fn run_mpv_loop(
             return;
         }
 
-        // Create software render context (100% compatible with GPUI RenderImage zero-Z-order composition)
-        let api_type = CString::new("sw").unwrap();
-        let mut init_params = [
-            mpv_render_param {
-                type_: MPV_RENDER_PARAM_API_TYPE,
-                data: api_type.as_ptr() as *mut c_void,
-            },
-            mpv_render_param {
-                type_: MPV_RENDER_PARAM_INVALID,
-                data: std::ptr::null_mut(),
-            },
-        ];
+        // Only create SW render context when NOT using native GPU HWND output
         let mut render_ctx: *mut mpv_render_context = std::ptr::null_mut();
-        let rc_render =
-            (lib.mpv_render_context_create)(&mut render_ctx, ctx, init_params.as_mut_ptr());
-
         let wake_flag = Box::new(RenderWakeFlag(AtomicBool::new(false)));
         let wake_ptr = (&*wake_flag as *const RenderWakeFlag) as *mut c_void;
-        if rc_render >= 0 && !render_ctx.is_null() {
-            (lib.mpv_render_context_set_update_callback)(render_ctx, on_render_update, wake_ptr);
+        if !is_gpu_hwnd {
+            let api_type = CString::new("sw").unwrap();
+            let mut init_params = [
+                mpv_render_param {
+                    type_: MPV_RENDER_PARAM_API_TYPE,
+                    data: api_type.as_ptr() as *mut c_void,
+                },
+                mpv_render_param {
+                    type_: MPV_RENDER_PARAM_INVALID,
+                    data: std::ptr::null_mut(),
+                },
+            ];
+            let rc_render =
+                (lib.mpv_render_context_create)(&mut render_ctx, ctx, init_params.as_mut_ptr());
+            if rc_render >= 0 && !render_ctx.is_null() {
+                (lib.mpv_render_context_set_update_callback)(
+                    render_ctx,
+                    on_render_update,
+                    wake_ptr,
+                );
+            }
         }
 
         let mut audio_chain = AudioChainState::default();
@@ -430,6 +541,7 @@ fn run_mpv_loop(
         let mut phase: f32 = 0.0;
         let mut hdr_filter_active = false;
         let mut hdr_curve = "bt.2390".to_string();
+        let mut audio_only_mode = false;
 
         'main_loop: loop {
             // 1. Drain commands
@@ -443,8 +555,22 @@ fn run_mpv_loop(
                         hint_hdr_dovi,
                     } => {
                         audio_chain.set_loudnorm_override(&lib, ctx, loudnorm_override);
-                        let hdr_tag = set_hdr_tonemap_filter(&lib, ctx, hint_hdr_dovi, &hdr_curve);
-                        hdr_filter_active = hint_hdr_dovi && hdr_tag != "SDR";
+                        if !is_gpu_hwnd {
+                            let hdr_tag =
+                                set_hdr_tonemap_filter(&lib, ctx, hint_hdr_dovi, &hdr_curve);
+                            hdr_filter_active = hint_hdr_dovi && hdr_tag != "SDR";
+                            snapshot.lock().hdr_mode = hdr_tag.to_string();
+                        } else {
+                            let _ = lib.set_property_str(ctx, "tone-mapping", &hdr_curve);
+                            hdr_filter_active = false;
+                            snapshot.lock().hdr_mode =
+                                if hint_hdr_dovi { "GPU HDR".into() } else { "SDR".into() };
+                        }
+                        let _ = lib.set_property_str(
+                            ctx,
+                            "vid",
+                            if audio_only_mode { "no" } else { "auto" },
+                        );
                         if start_sec > 0.5 {
                             let _ = lib.set_property_str(ctx, "start", &format!("+{start_sec:.2}"));
                         } else {
@@ -457,7 +583,6 @@ fn run_mpv_loop(
                         s.media_uri = uri.clone();
                         s.position_sec = start_sec;
                         s.pos_updated_at = Some(Instant::now());
-                        s.hdr_mode = hdr_tag.to_string();
                         s.media_title = title.unwrap_or_else(|| {
                             std::path::Path::new(&uri)
                                 .file_name()
@@ -500,9 +625,14 @@ fn run_mpv_loop(
                         let _ = lib.set_property_str(ctx, "speed", &format!("{spd:.2}"));
                     }
                     Cmd::SetHwdec(mode) => {
-                        let _ = lib.set_property_str(ctx, "hwdec", &mode);
+                        let effective = if is_gpu_hwnd && mode == "d3d11va-copy" {
+                            "d3d11va"
+                        } else {
+                            mode.as_str()
+                        };
+                        let _ = lib.set_property_str(ctx, "hwdec", effective);
                         let mut s = snapshot.lock();
-                        s.hwdec_pref = mode.clone();
+                        s.hwdec_pref = mode;
                         if let Some(hw) = lib.get_property_str(ctx, "hwdec-current") {
                             s.hwdec_current = if hw.is_empty() || hw == "no" {
                                 "SW".into()
@@ -514,19 +644,49 @@ fn run_mpv_loop(
                     Cmd::SetHdrTonemap(curve) => {
                         hdr_curve = curve.clone();
                         snapshot.lock().hdr_tonemap_curve = curve;
-                        if hdr_filter_active {
+                        if is_gpu_hwnd {
+                            let _ = lib.set_property_str(ctx, "tone-mapping", &hdr_curve);
+                        } else if hdr_filter_active {
                             let tag = set_hdr_tonemap_filter(&lib, ctx, true, &hdr_curve);
                             snapshot.lock().hdr_mode = tag.to_string();
                         }
                     }
+                    Cmd::SetAudioOnly(enabled) => {
+                        audio_only_mode = enabled;
+                        let _ = lib.set_property_str(ctx, "vid", if enabled { "no" } else { "auto" });
+                        if enabled {
+                            *latest_frame.lock() = None;
+                        }
+                    }
+                    Cmd::AddSubtitle(path) => {
+                        let _ = lib.command(ctx, &["sub-add", &path, "select"]);
+                    }
+                    Cmd::SetSubDelay(sec) => {
+                        let _ = lib.set_property_str(ctx, "sub-delay", &format!("{sec:.2}"));
+                    }
+                    Cmd::ClearSubtitles => {
+                        let _ = lib.command(ctx, &["sub-remove"]);
+                        let _ = lib.set_property_str(ctx, "sub-delay", "0");
+                    }
+                    Cmd::SetGlslShaders(list) => {
+                        if list.trim().is_empty() {
+                            let _ = lib.command(ctx, &["change-list", "glsl-shaders", "clr", ""]);
+                        } else {
+                            let _ = lib.set_property_str(ctx, "glsl-shaders", &list);
+                        }
+                    }
+                    Cmd::ScreenshotToFile(path) => {
+                        let _ = lib.command(ctx, &["screenshot-to-file", &path, "video"]);
+                    }
                     Cmd::SetRenderSize(w, h) => {
-                        // Align width to 16 for SIMD swscale performance
                         target_w = (w / 16).max(20) * 16;
                         target_h = (h / 2).max(90) * 2;
                     }
                     Cmd::Stop => {
                         let _ = lib.command(ctx, &["stop"]);
-                        let _ = set_hdr_tonemap_filter(&lib, ctx, false, &hdr_curve);
+                        if !is_gpu_hwnd {
+                            let _ = set_hdr_tonemap_filter(&lib, ctx, false, &hdr_curve);
+                        }
                         hdr_filter_active = false;
                         let mut s = snapshot.lock();
                         s.has_media = false;
@@ -540,7 +700,7 @@ fn run_mpv_loop(
                 }
             }
 
-            // 2. Drain mpv events (non-blocking / short timeout 8ms ~120Hz cadence)
+            // 2. Drain mpv events (8ms cadence)
             let ev_ptr = (lib.mpv_wait_event)(ctx, 0.008);
             if !ev_ptr.is_null() {
                 let ev = &*ev_ptr;
@@ -551,7 +711,6 @@ fn run_mpv_loop(
                     }
                     MPV_EVENT_FILE_LOADED => {
                         let _ = lib.set_property_str(ctx, "start", "none");
-                        // Auto-detect HDR10 / HLG / Dolby Vision on ANY stream or local file and enable libplacebo BT.2390 tone-mapping!
                         let gamma = lib
                             .get_property_str(ctx, "video-params/gamma")
                             .unwrap_or_default()
@@ -571,7 +730,15 @@ fn run_mpv_loop(
                             || gamma.contains("smpte2084")
                             || prim == "bt.2020";
 
-                        let hdr_label = if is_hdr {
+                        let hdr_label = if is_gpu_hwnd {
+                            if is_dovi {
+                                "DoVi GPU"
+                            } else if is_hdr {
+                                "HDR GPU"
+                            } else {
+                                "SDR"
+                            }
+                        } else if is_hdr {
                             if !hdr_filter_active {
                                 let applied = set_hdr_tonemap_filter(&lib, ctx, true, &hdr_curve);
                                 hdr_filter_active = applied != "SDR";
@@ -619,8 +786,12 @@ fn run_mpv_loop(
                 }
             }
 
-            // 3. Render video frame when libmpv signals update
-            if !render_ctx.is_null() && wake_flag.0.swap(false, Ordering::AcqRel) {
+            // 3. Render SW video frame when libmpv signals update (skipped in audio-only & GPU HWND mode)
+            if !is_gpu_hwnd
+                && !audio_only_mode
+                && !render_ctx.is_null()
+                && wake_flag.0.swap(false, Ordering::AcqRel)
+            {
                 let flags = (lib.mpv_render_context_update)(render_ctx);
                 if (flags & MPV_RENDER_UPDATE_FRAME) != 0 {
                     let w = target_w;
@@ -656,7 +827,6 @@ fn run_mpv_loop(
                     let rc = (lib.mpv_render_context_render)(render_ctx, params.as_mut_ptr());
                     (lib.mpv_render_context_report_swap)(render_ctx);
                     if rc >= 0 {
-                        // Force opaque alpha channel (bgr0 leaves byte 3 uninitialized)
                         for px in buf.chunks_exact_mut(4) {
                             px[3] = 0xFF;
                         }
@@ -671,7 +841,7 @@ fn run_mpv_loop(
                 }
             }
 
-            // 4. Refresh telemetry snapshot ~20Hz for tight clock sync
+            // 4. Refresh telemetry snapshot ~20Hz
             if last_poll.elapsed() >= Duration::from_millis(50) {
                 last_poll = Instant::now();
                 phase += 0.22;
@@ -697,7 +867,6 @@ fn run_mpv_loop(
                         s.bitrate_kbps = br / 1000.0;
                     }
                 }
-                // Update smoothed level visualizer bars scaled by volume & playing state
                 let gain_scale = ((s.volume_pct as f32) / 150.0).clamp(0.15, 1.35);
                 let active = if s.playing { 1.0f32 } else { 0.12f32 };
                 for (i, bar) in s.level_bars.iter_mut().enumerate() {
@@ -720,8 +889,6 @@ fn run_mpv_loop(
     }
 }
 
-/// Manages `@pilinara_hdr` tone-mapping filter for Dolby Vision (Profile 5/8) and HDR10/HLG
-/// when outputting to GPUI's SDR `bgr0` texture pipeline.
 unsafe fn set_hdr_tonemap_filter(
     lib: &MpvLib,
     ctx: *mut mpv_handle,
@@ -737,14 +904,12 @@ unsafe fn set_hdr_tonemap_filter(
         "clip" => "clip",
         _ => "bt.2390",
     };
-    // Primary: Vulkan libplacebo (handles Dolby Vision Profile 5 IPTPQc2 + Profile 8 RPU + HDR10/HLG!)
     let placebo = format!(
         "@pilinara_hdr:lavfi=[libplacebo=format=yuv420p:colorspace=bt709:color_primaries=bt709:color_trc=bt709:tonemapping={safe_curve}:gamut_mode=perceptual:apply_dolbyvision=1:apply_filmgrain=0]"
     );
     if lib.command(ctx, &["vf", "pre", &placebo]) >= 0 {
         return "HDR→SDR";
     }
-    // Fallback: CPU zscale + Hable/Clip tone-mapping
     let z_tm = if safe_curve == "clip" { "clip" } else { "hable" };
     let zscale = format!(
         "@pilinara_hdr:lavfi=[zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap={z_tm}:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p]"
