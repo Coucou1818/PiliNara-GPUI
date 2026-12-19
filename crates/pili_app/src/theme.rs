@@ -5,6 +5,70 @@ use serde::{Deserialize, Serialize};
 
 use crate::anim::lerp_hsla;
 
+/// Theme mode: follow Windows `AppsUseLightTheme`, always Light, or always Dark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ThemeMode {
+    FollowSystem,
+    Light,
+    Dark,
+}
+
+impl ThemeMode {
+    pub const ALL: [Self; 3] = [Self::FollowSystem, Self::Light, Self::Dark];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::FollowSystem => "跟随系统",
+            Self::Light => "浅色模式",
+            Self::Dark => "深色模式",
+        }
+    }
+
+    pub fn resolve_dark(self) -> bool {
+        match self {
+            Self::FollowSystem => !crate::win_native::is_system_light_theme(),
+            Self::Light => false,
+            Self::Dark => true,
+        }
+    }
+}
+
+/// Adaptive main navigation dock layout (referencing BiliPai `DesktopAdaptiveLayoutPolicy.kt`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavLayout {
+    Left,
+    Right,
+    Bottom,
+}
+
+impl NavLayout {
+    pub const ALL: [Self; 3] = [Self::Left, Self::Right, Self::Bottom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Left => "左侧栏",
+            Self::Right => "右侧栏",
+            Self::Bottom => "底部 Dock",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::Left => "左侧",
+            Self::Right => "右侧",
+            Self::Bottom => "底部",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Left => Self::Right,
+            Self::Right => Self::Bottom,
+            Self::Bottom => Self::Left,
+        }
+    }
+}
+
 /// Curated 12-color Miuix / BiliPai Accent Seed Palette.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeAccent {
@@ -127,13 +191,53 @@ impl UpPanelPosition {
     }
 }
 
-/// Persisted user preferences saved to `%LOCALAPPDATA%\PiliNara-GPUI\settings.json`.
+/// Returns portable storage directory: uses `<exe_dir>/data` when `<exe_dir>/data` or `<exe_dir>/.portable` exists,
+/// otherwise falls back to `%LOCALAPPDATA%\PiliNara-GPUI`.
+pub fn storage_dir() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let portable_data = dir.join("data");
+            let portable_flag = dir.join(".portable");
+            if portable_data.is_dir() || portable_flag.exists() {
+                let _ = std::fs::create_dir_all(&portable_data);
+                return portable_data;
+            }
+        }
+    }
+    let base = std::env::var("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    let dir = base.join("PiliNara-GPUI");
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
+pub fn is_portable_mode() -> bool {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return dir.join("data").is_dir() || dir.join(".portable").exists();
+        }
+    }
+    false
+}
+
+/// Persisted user preferences saved to `storage_dir()/settings.json`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PersistedSettings {
-    #[serde(default = "default_true")]
+    #[serde(default = "default_theme_mode")]
+    pub theme_mode: ThemeMode,
+    #[serde(default = "default_false")]
     pub is_dark: bool,
     #[serde(default = "default_accent")]
     pub accent: ThemeAccent,
+    #[serde(default = "default_nav_layout")]
+    pub nav_layout: NavLayout,
+    #[serde(default = "default_false")]
+    pub nav_collapsed: bool,
+    #[serde(default = "default_true")]
+    pub use_ambient_backdrop: bool,
+    #[serde(default = "default_false")]
+    pub dismiss_login_banner: bool,
     #[serde(default = "default_true")]
     pub enable_danmaku_merge: bool,
     #[serde(default = "default_true")]
@@ -188,10 +292,44 @@ pub struct PersistedSettings {
     pub danmaku_block_keywords: Vec<String>,
     #[serde(default)]
     pub blocked_ups: Vec<String>,
+    // M5-B Windows Desktop Integration
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
+    #[serde(default = "default_true")]
+    pub enable_smtc: bool,
+    #[serde(default = "default_true")]
+    pub enable_aero_snap: bool,
+    // M5-C Content Filter, Download Limit & WebDAV Backup
+    #[serde(default)]
+    pub blocked_tags: Vec<String>,
+    #[serde(default)]
+    pub download_limit_kbps: u64,
+    #[serde(default)]
+    pub webdav_url: String,
+    #[serde(default)]
+    pub webdav_user: String,
+    #[serde(default)]
+    pub webdav_pass: String,
+    // M5-D Zero-Copy GPU HWND + Anime4K GLSL + libass Danmaku
+    #[serde(default = "default_false")]
+    pub enable_gpu_hwnd: bool,
+    #[serde(default = "default_anime4k")]
+    pub anime4k_preset: String,
+    #[serde(default = "default_true")]
+    pub enable_gpu_danmaku: bool,
 }
 
 fn default_true() -> bool {
     true
+}
+fn default_false() -> bool {
+    false
+}
+fn default_theme_mode() -> ThemeMode {
+    ThemeMode::FollowSystem
+}
+fn default_nav_layout() -> NavLayout {
+    NavLayout::Left
 }
 fn default_accent() -> ThemeAccent {
     ThemeAccent::ClassicBlue
@@ -220,6 +358,9 @@ fn default_codec() -> String {
 fn default_tonemap() -> String {
     "bt.2390".into()
 }
+fn default_anime4k() -> String {
+    "off".into()
+}
 fn default_one() -> f32 {
     1.0
 }
@@ -233,8 +374,13 @@ fn default_dm_area() -> f32 {
 impl Default for PersistedSettings {
     fn default() -> Self {
         Self {
-            is_dark: true,
+            theme_mode: ThemeMode::FollowSystem,
+            is_dark: false,
             accent: ThemeAccent::ClassicBlue,
+            nav_layout: NavLayout::Left,
+            nav_collapsed: false,
+            use_ambient_backdrop: true,
+            dismiss_login_banner: false,
             enable_danmaku_merge: true,
             show_hud_pill: true,
             enable_stream_proxy: true,
@@ -261,16 +407,24 @@ impl Default for PersistedSettings {
             danmaku_show_color: true,
             danmaku_block_keywords: Vec::new(),
             blocked_ups: Vec::new(),
+            close_to_tray: true,
+            enable_smtc: true,
+            enable_aero_snap: true,
+            blocked_tags: Vec::new(),
+            download_limit_kbps: 0,
+            webdav_url: String::new(),
+            webdav_user: String::new(),
+            webdav_pass: String::new(),
+            enable_gpu_hwnd: false,
+            anime4k_preset: "off".into(),
+            enable_gpu_danmaku: true,
         }
     }
 }
 
 impl PersistedSettings {
-    fn path() -> PathBuf {
-        let base = std::env::var("LOCALAPPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir());
-        base.join("PiliNara-GPUI").join("settings.json")
+    pub fn path() -> PathBuf {
+        storage_dir().join("settings.json")
     }
 
     pub fn load() -> Self {
@@ -291,34 +445,36 @@ impl PersistedSettings {
     }
 }
 
-/// Miuix (HyperOS) + BiliPai Liquid Accent Design Tokens.
+/// Miuix (HyperOS) + BiliPai Liquid Glass 2.0 Design Tokens.
 #[allow(dead_code)]
 #[derive(Debug, Clone, Copy)]
 pub struct MiuixTheme {
     pub is_dark: bool,
+    pub theme_mode: ThemeMode,
     pub accent: ThemeAccent,
     pub liquid_tint: bool,
+    pub use_ambient_backdrop: bool,
     pub bg_canvas: Hsla,
+    pub ambient_left: Hsla,
+    pub ambient_right: Hsla,
     pub bg_surface: Hsla,
     pub bg_card: Hsla,
     pub bg_card_hover: Hsla,
     pub bg_elevated: Hsla,
     pub bg_glass: Hsla,
+    /// Soft frosted active navigation pill fill (BiliPai `FrostedSideBar` style).
+    pub nav_active_bg: Hsla,
+    pub nav_active_fg: Hsla,
     pub border_subtle: Hsla,
     pub border_glass: Hsla,
     pub text_primary: Hsla,
     pub text_secondary: Hsla,
     pub text_muted: Hsla,
-    /// Dynamic primary accent color (follows ThemeAccent selection)
     pub accent_blue: Hsla,
-    /// Soft translucent primary container fill (BiliPai LiquidAccentColorScheme style)
     pub accent_blue_soft: Hsla,
-    /// Dynamic secondary accent color for gradients, energy curves & live badges
     pub accent_cyan: Hsla,
-    /// Status running green
     pub accent_green: Hsla,
     pub accent_green_soft: Hsla,
-    /// Live/Bilibili pink badge
     pub accent_pink: Hsla,
     pub switch_off: Hsla,
     pub font_sans: &'static str,
@@ -326,30 +482,60 @@ pub struct MiuixTheme {
 }
 
 impl MiuixTheme {
-    pub fn build(is_dark: bool, accent: ThemeAccent, liquid_tint: bool) -> Self {
+    #[allow(dead_code)]
+    pub fn build(
+        is_dark: bool,
+        accent: ThemeAccent,
+        liquid_tint: bool,
+    ) -> Self {
+        Self::build_full(
+            if is_dark {
+                ThemeMode::Dark
+            } else {
+                ThemeMode::Light
+            },
+            is_dark,
+            accent,
+            liquid_tint,
+            true,
+        )
+    }
+
+    pub fn build_full(
+        theme_mode: ThemeMode,
+        is_dark: bool,
+        accent: ThemeAccent,
+        liquid_tint: bool,
+        use_ambient_backdrop: bool,
+    ) -> Self {
         let primary: Hsla = rgb(accent.primary_hex()).into();
         let secondary: Hsla = rgb(accent.secondary_hex()).into();
-        let primary_soft = primary.opacity(if is_dark { 0.19 } else { 0.14 });
+        let primary_soft = primary.opacity(if is_dark { 0.19 } else { 0.12 });
 
         if is_dark {
-            let base_canvas: Hsla = rgb(0x0E1014).into();
-            let base_surface: Hsla = rgb(0x14171E).into();
-            let base_card: Hsla = rgb(0x1A1D24).into();
-            let base_hover: Hsla = rgb(0x222630).into();
-            let base_elevated: Hsla = rgb(0x232732).into();
+            let base_canvas: Hsla = rgb(0x0E1015).into();
+            let base_surface: Hsla = rgba(0x14171FED).into();
+            let base_card: Hsla = rgba(0x1A1E27E6).into();
+            let base_hover: Hsla = rgb(0x232834).into();
+            let base_elevated: Hsla = rgb(0x222733).into();
+            let tint = if liquid_tint { 0.05 } else { 0.0 };
 
-            // Subtle BiliPai Liquid Accent tint blended onto dark surfaces
-            let tint = if liquid_tint { 0.045 } else { 0.0 };
             Self {
                 is_dark: true,
+                theme_mode,
                 accent,
                 liquid_tint,
+                use_ambient_backdrop,
                 bg_canvas: lerp_hsla(base_canvas, primary, tint * 0.55),
-                bg_surface: lerp_hsla(base_surface, primary, tint * 0.85),
-                bg_card: lerp_hsla(base_card, primary, tint * 0.75),
+                ambient_left: lerp_hsla(rgb(0x1C1420).into(), rgb(0xFB7299).into(), 0.06),
+                ambient_right: lerp_hsla(rgb(0x101826).into(), secondary, 0.09),
+                bg_surface: lerp_hsla(base_surface, primary, tint * 0.8),
+                bg_card: lerp_hsla(base_card, primary, tint * 0.7),
                 bg_card_hover: lerp_hsla(base_hover, primary, if liquid_tint { 0.11 } else { 0.0 }),
-                bg_elevated: lerp_hsla(base_elevated, primary, tint * 0.9),
-                bg_glass: rgba(0x161922DB).into(),
+                bg_elevated: lerp_hsla(base_elevated, primary, tint * 0.85),
+                bg_glass: rgba(0x161922E0).into(),
+                nav_active_bg: lerp_hsla(rgba(0x2B3344D9).into(), primary, 0.24),
+                nav_active_fg: lerp_hsla(rgb(0xF3F5F8).into(), secondary, 0.25),
                 border_subtle: rgba(0xFFFFFF12).into(),
                 border_glass: if liquid_tint {
                     lerp_hsla(rgba(0xFFFFFF22).into(), primary, 0.25)
@@ -358,7 +544,7 @@ impl MiuixTheme {
                 },
                 text_primary: rgb(0xF3F5F8).into(),
                 text_secondary: rgb(0xA4ACB9).into(),
-                text_muted: rgb(0x6E7685).into(),
+                text_muted: rgb(0x707887).into(),
                 accent_blue: primary,
                 accent_blue_soft: primary_soft,
                 accent_cyan: secondary,
@@ -370,36 +556,44 @@ impl MiuixTheme {
                 font_mono: "Cascadia Mono",
             }
         } else {
-            let base_canvas: Hsla = rgb(0xF4F6F9).into();
-            let base_hover: Hsla = rgb(0xEEF2F8).into();
-            let base_elevated: Hsla = rgb(0xEAEEF5).into();
-            let tint = if liquid_tint { 0.055 } else { 0.0 };
+            // Soft BiliPai pastel peach/pink -> sky blue frosted light palette!
+            let base_canvas: Hsla = rgb(0xF2F5FA).into();
+            let base_hover: Hsla = rgb(0xEDF2F9).into();
+            let base_elevated: Hsla = rgb(0xEEF2F7).into();
+            let tint = if liquid_tint { 0.045 } else { 0.0 };
+
             Self {
                 is_dark: false,
+                theme_mode,
                 accent,
                 liquid_tint,
+                use_ambient_backdrop,
                 bg_canvas: lerp_hsla(base_canvas, primary, tint),
-                bg_surface: rgb(0xFFFFFF).into(),
-                bg_card: rgb(0xFFFFFF).into(),
-                bg_card_hover: lerp_hsla(base_hover, primary, if liquid_tint { 0.09 } else { 0.0 }),
-                bg_elevated: lerp_hsla(base_elevated, primary, tint * 1.1),
-                bg_glass: rgba(0xFFFFFFDF).into(),
+                ambient_left: lerp_hsla(rgb(0xF7ECEF).into(), rgb(0xFB7299).into(), 0.08),
+                ambient_right: lerp_hsla(rgb(0xE8F1FB).into(), primary, 0.09),
+                bg_surface: rgba(0xFFFFFFD8).into(),
+                bg_card: rgba(0xFFFFFFE8).into(),
+                bg_card_hover: lerp_hsla(base_hover, primary, if liquid_tint { 0.08 } else { 0.0 }),
+                bg_elevated: lerp_hsla(base_elevated, primary, tint * 0.9),
+                bg_glass: rgba(0xFFFFFFE2).into(),
+                nav_active_bg: lerp_hsla(rgba(0xDCE4F0E0).into(), primary, 0.14),
+                nav_active_fg: lerp_hsla(rgb(0x1E2A3A).into(), primary, 0.55),
                 border_subtle: rgba(0x0F172A12).into(),
                 border_glass: if liquid_tint {
-                    lerp_hsla(rgba(0x0F172A1A).into(), primary, 0.28)
+                    lerp_hsla(rgba(0x0F172A1C).into(), primary, 0.24)
                 } else {
                     rgba(0x0F172A1A).into()
                 },
-                text_primary: rgb(0x111827).into(),
-                text_secondary: rgb(0x4B5563).into(),
-                text_muted: rgb(0x8892A2).into(),
+                text_primary: rgb(0x171D26).into(),
+                text_secondary: rgb(0x4E5A6B).into(),
+                text_muted: rgb(0x7F8A9C).into(),
                 accent_blue: primary,
                 accent_blue_soft: primary_soft,
                 accent_cyan: secondary,
                 accent_green: rgb(0x16A34A).into(),
                 accent_green_soft: rgba(0x16A34A1E).into(),
                 accent_pink: rgb(0xFB7299).into(),
-                switch_off: rgb(0xD1D5DB).into(),
+                switch_off: rgb(0xCBD5E1).into(),
                 font_sans: "Microsoft YaHei UI",
                 font_mono: "Cascadia Mono",
             }
