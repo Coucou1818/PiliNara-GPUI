@@ -1118,8 +1118,8 @@ fn render_appearance_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                 .child(pref_switch_row(
                     "sw-ambient-bg",
                     "✿",
-                    "BiliPai 柔雾主题联动渐变背景",
-                    "在窗口底层渲染柔和桃粉与天蓝/主色渐变光晕，搭配半透明毛玻璃面板",
+                    "氛围渐变背景（可选，默认关闭）",
+                    "默认采用纯正 Miuix 纯色背景；开启后在底层叠加柔和渐变光晕",
                     app.anims.switch_val("sw-ambient-bg", t.use_ambient_backdrop),
                     t,
                     cx.listener(|this, _, _, cx| this.toggle_ambient_backdrop(cx)),
@@ -1138,8 +1138,8 @@ fn render_appearance_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                 .child(pref_switch_row(
                     "sw-dark-mode",
                     "☾",
-                    "Miuix 黑曜石暗色模式",
-                    "关闭后切换为 HyperOS / BiliPai 柔雾浅色主题",
+                    "Miuix 深色外观",
+                    "官方 Miuix 纯净暗色（#0D0D0D / #1A1A1A）与纯净浅色（#F7F7F7 / #FFFFFF）一键切换",
                     app.anims.switch_val("sw-dark-mode", t.is_dark),
                     t,
                     cx.listener(|this, _, _, cx| this.toggle_theme(cx)),
@@ -1148,8 +1148,8 @@ fn render_appearance_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                 .child(pref_switch_row(
                     "sw-liquid-tint",
                     "✦",
-                    "BiliPai 液态主题微染色",
-                    "将所选主题主色柔和融入卡片、悬浮面板与高光边框，增强整体沉浸感",
+                    "主题色表面微染色（可选，默认关闭）",
+                    "默认保持纯正 Miuix 中性灰阶表面；开启后将主题主色柔和融入卡片表面",
                     app.anims.switch_val("sw-liquid-tint", t.liquid_tint),
                     t,
                     cx.listener(|this, _, _, cx| this.toggle_liquid_tint(cx)),
