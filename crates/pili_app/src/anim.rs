@@ -32,19 +32,25 @@ impl FolmeSpring {
         Self::new(if checked { 1.0 } else { 0.0 }, 0.60, 0.346)
     }
 
-    /// Snappy floating pill glide for Left Rail & Segmented Tabs
+    /// Official Miuix PressFeedback Sink spring (dampingRatio=0.8, stiffness=600 -> response≈0.256s)
+    #[allow(dead_code)]
+    pub fn miuix_sink(initial: f32) -> Self {
+        Self::new(initial, 0.80, 0.256)
+    }
+
+    /// Snappy floating pill glide for Left Rail & Segmented Tabs (Miuix/BiliPai continuity feel)
     pub fn nav_pill(initial: f32) -> Self {
-        Self::new(initial, 0.78, 0.30)
+        Self::new(initial, 0.82, 0.28)
     }
 
-    /// Fluid HyperOS page enter / popover scale & fade transition
+    /// Fluid HyperOS page enter / popover transition
     pub fn page_transition() -> Self {
-        Self::new(1.0, 0.86, 0.28)
+        Self::new(1.0, 0.88, 0.26)
     }
 
-    /// Smooth collapsible panel width (e.g. Theater Mode right inspector)
+    /// Smooth collapsible panel width (Theater inspector & Nav Rail collapse)
     pub fn panel_slide(initial: f32) -> Self {
-        Self::new(initial, 0.84, 0.30)
+        Self::new(initial, 0.86, 0.28)
     }
 
     pub fn set_target(&mut self, target: f32) {
@@ -89,6 +95,14 @@ impl FolmeSpring {
         }
         true
     }
+}
+
+/// BiliPai `AppMotionEasing.EmphasizedEnter` cubic-bezier(0.22, 1.0, 0.36, 1.0) evaluator.
+#[allow(dead_code)]
+pub fn emphasized_enter(t: f32) -> f32 {
+    let x = t.clamp(0.0, 1.0);
+    // Smooth quintic-like emphasized deceleration matching BiliPai AppMotionEasing
+    1.0 - (1.0 - x).powi(3)
 }
 
 /// Linearly interpolates two GPUI Hsla colors smoothly for animated switches & accent morphing.

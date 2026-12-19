@@ -49,25 +49,21 @@ pub fn render_titlebar(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoEle
                                 .w(px(21.0))
                                 .h(px(21.0))
                                 .rounded(px(6.5))
-                                .bg(linear_gradient(
-                                    135.0,
-                                    linear_color_stop(t.accent_blue, 0.0),
-                                    linear_color_stop(t.accent_pink, 1.0),
-                                ))
+                                .bg(t.accent_blue)
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .text_size(px(11.5))
                                 .font_weight(FontWeight::BOLD)
                                 .text_color(rgb(0xFFFFFF))
-                                .child("P"),
+                                .child("B"),
                         )
                         .child(
                             div()
                                 .text_size(px(13.0))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .child("PiliNara"),
+                                .child("BiliPaw"),
                         ),
                 )
                 .when(show_back_inline, |d| {

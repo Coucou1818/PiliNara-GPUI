@@ -37,26 +37,24 @@ pub fn miuix_switch_animated(
         )
 }
 
-/// Miuix continuous-curvature squircle card container.
+/// Authentic HyperOS Miuix Card container (`CardDefaults.CornerRadius = 16.dp`, pure solid surfaceContainer).
 pub fn miuix_card(theme: &MiuixTheme) -> Div {
     div()
         .bg(theme.bg_card)
-        .rounded(px(18.0))
+        .rounded(px(16.0))
         .border_1()
         .border_color(theme.border_subtle)
 }
 
-/// Compact frosted glass pill badge (used for durations, 4K tags, telemetry).
+/// Compact pill badge (used for durations, 4K tags, telemetry).
 pub fn glass_pill(text: impl Into<SharedString>, theme: &MiuixTheme, mono: bool) -> Div {
     let mut d = div()
-        .px(px(8.0))
-        .py(px(3.0))
-        .rounded(px(7.0))
-        .bg(rgba(0x0B0D12BC))
-        .border_1()
-        .border_color(rgba(0xFFFFFF1E))
-        .text_size(px(11.0))
-        .text_color(rgb(0xF3F5F8))
+        .px(px(7.0))
+        .py(px(2.5))
+        .rounded(px(6.0))
+        .bg(rgba(0x000000B8))
+        .text_size(px(10.5))
+        .text_color(rgb(0xF2F2F2))
         .child(text.into());
     if mono {
         d = d.font_family(theme.font_mono);
