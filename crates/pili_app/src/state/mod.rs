@@ -1,6 +1,7 @@
 mod feeds;
 mod live_dl;
 mod m4_state;
+mod m5_state;
 mod playback;
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -12,11 +13,11 @@ use std::time::{Duration, Instant};
 use gpui::*;
 use image::{Frame, RgbaImage};
 use pili_bili::{
-    format_count, format_duration, format_relative_time, BangumiDetail, BangumiEpisode,
-    BangumiRankItem, BiliClient, CommentEntry, DanmakuEntry, DynamicRichItem, DynamicTab,
-    DynamicUpItem, FavFolder, FeedVideo, HistoryItem, LivePlayInfo, LiveRoomItem, PlayUrlData,
-    QrPollState, QrSession, SponsorSegment, UpSpaceProfile, UserProfile, VideoDetail,
-    VideoShotData,
+    format_count, format_duration, format_relative_time, AiSummary, BangumiDetail, BangumiEpisode,
+    BangumiRankItem, BccSubtitleItem, BiliClient, CommentEntry, DanmakuEntry, DynamicRichItem,
+    DynamicTab, DynamicUpItem, FavFolder, FeedVideo, HistoryItem, LivePlayInfo, LiveRoomItem,
+    MessageItem, MessageUnread, PlayUrlData, QrPollState, QrSession, SponsorSegment,
+    UpSpaceProfile, UserProfile, VideoDetail, VideoShotData, WeeklySeriesEntry,
 };
 use pili_mpv::{AudioNormMode, MpvEngine, MpvSnapshot};
 use serde::Deserialize;
@@ -25,7 +26,10 @@ use smallvec::SmallVec;
 use crate::anim::FolmeSpring;
 use crate::covers::{generate_cover, generate_stage_backdrop};
 use crate::danmaku::{schedule_danmaku, DanmakuPrefs, ScheduledDanmaku, WebMaskTimeline};
-use crate::theme::{MiuixTheme, PersistedSettings, ThemeAccent, UpPanelPosition};
+use crate::state::m5_state::{
+    load_filter_logs_from_disk, load_notes_from_disk, FilterHitLog, VideoNote,
+};
+use crate::theme::{MiuixTheme, NavLayout, PersistedSettings, ThemeAccent, ThemeMode, UpPanelPosition};
 
 const MAX_COVER_CACHE: usize = 200;
 
@@ -34,10 +38,13 @@ pub enum Route {
     Home,
     Dynamic,
     Popular,
+    Weekly,
     Bangumi,
     Live,
     Library,
+    Listen,
     Download,
+    Messages,
     UpSpace,
     Player,
     Settings,
@@ -50,10 +57,13 @@ impl Route {
             Route::Home | Route::Player => Some(0),
             Route::Dynamic => Some(1),
             Route::Popular => Some(2),
+            Route::Weekly => Some(2),
             Route::Bangumi => Some(3),
             Route::Live => Some(4),
             Route::Library => Some(5),
+            Route::Listen => Some(5),
             Route::Download => Some(6),
+            Route::Messages => None,
             Route::UpSpace | Route::Settings => None,
         }
     }
@@ -84,6 +94,7 @@ pub enum InspectorTab {
     Comments,
     Danmaku,
     Related,
+    Notes,
     MediaInfo,
 }
 
@@ -94,7 +105,8 @@ impl InspectorTab {
             Self::Comments => 1,
             Self::Danmaku => 2,
             Self::Related => 3,
-            Self::MediaInfo => 4,
+            Self::Notes => 4,
+            Self::MediaInfo => 5,
         }
     }
 }
@@ -126,6 +138,7 @@ pub enum InputTarget {
     SettingsSearch,
     UpSearch,
     BlockKeyword,
+    NoteCompose,
 }
 
 #[allow(dead_code)]
@@ -159,6 +172,7 @@ pub struct VideoCardItem {
     pub up_name: SharedString,
     pub up_mid: u64,
     pub views_text: SharedString,
+    pub danmaku_text: SharedString,
     pub date_text: SharedString,
     pub duration_text: SharedString,
     pub badge: SharedString,
@@ -319,6 +333,13 @@ impl AppAnims {
         switches.insert("sw-dm-top", FolmeSpring::miuix_switch(settings.danmaku_show_top));
         switches.insert("sw-dm-bottom", FolmeSpring::miuix_switch(settings.danmaku_show_bottom));
         switches.insert("sw-dm-color", FolmeSpring::miuix_switch(settings.danmaku_show_color));
+        switches.insert("sw-ambient-bg", FolmeSpring::miuix_switch(settings.use_ambient_backdrop));
+        switches.insert("sw-close-tray", FolmeSpring::miuix_switch(settings.close_to_tray));
+        switches.insert("sw-smtc", FolmeSpring::miuix_switch(settings.enable_smtc));
+        switches.insert("sw-aero-snap", FolmeSpring::miuix_switch(settings.enable_aero_snap));
+        switches.insert("sw-gpu-hwnd", FolmeSpring::miuix_switch(settings.enable_gpu_hwnd));
+        switches.insert("sw-gpu-dm", FolmeSpring::miuix_switch(settings.enable_gpu_danmaku));
+        switches.insert("sw-nav-collapse", FolmeSpring::miuix_switch(settings.nav_collapsed));
 
         Self {
             last_step: Instant::now(),
@@ -569,6 +590,50 @@ pub struct PiliApp {
     pub danmaku_sending: bool,
     pub toast_msg: Option<SharedString>,
     pub toast_ticks: u16,
+
+    // M5-A Liquid Glass 2.0 Navigation & Banner Preferences
+    pub nav_layout: NavLayout,
+    pub nav_collapsed: bool,
+    pub dismiss_login_banner: bool,
+
+    // M5-B 「听视频」Podcast Mode & Windows Native Integration
+    pub close_to_tray: bool,
+    pub enable_smtc: bool,
+    pub enable_aero_snap: bool,
+    pub listen_queue: Vec<VideoCardItem>,
+    pub listen_queue_idx: usize,
+    pub listen_sleep_total_mins: u32,
+    pub listen_sleep_remaining_secs: Option<u32>,
+
+    // M5-C Weekly Must-Watch, AI Summary, Timestamped Notes, Subtitles, Messages, Filters, Backup
+    pub weekly_series: Vec<WeeklySeriesEntry>,
+    pub selected_weekly_num: u32,
+    pub ai_summary: Option<AiSummary>,
+    pub ai_summary_loading: bool,
+    pub ai_summary_error: Option<SharedString>,
+    pub video_notes: Vec<VideoNote>,
+    pub note_draft: String,
+    pub note_marked_text: String,
+    pub subtitle_tracks: Vec<BccSubtitleItem>,
+    pub msg_unread: MessageUnread,
+    pub unread_msg_count: u32,
+    pub messages_tab: &'static str,
+    pub messages_items: Vec<MessageItem>,
+    pub messages_loading: bool,
+    pub messages_error: Option<SharedString>,
+    pub blocked_tags: Vec<String>,
+    pub filter_logs: Vec<FilterHitLog>,
+    pub download_limit_kbps: u64,
+    pub webdav_url: String,
+    pub webdav_user: String,
+    pub webdav_pass: String,
+
+    // M5-D Zero-Copy GPU HWND + Anime4K + GPU libass Danmaku + WinRT OCR
+    pub enable_gpu_hwnd: bool,
+    pub anime4k_preset: String,
+    pub enable_gpu_danmaku: bool,
+    pub last_frame_bgra: Option<(u32, u32, Vec<u8>)>,
+    pub ocr_result_text: Option<SharedString>,
 }
 
 impl PiliApp {
@@ -607,7 +672,15 @@ impl PiliApp {
         let download_dir = default_download_dir();
         let local_exports = scan_exported_mp4s(&download_dir);
 
-        let theme = MiuixTheme::build(saved.is_dark, saved.accent, saved.liquid_tint);
+        let resolved_dark = saved.theme_mode.resolve_dark();
+        let theme = MiuixTheme::build_full(
+            saved.theme_mode,
+            resolved_dark,
+            saved.accent,
+            saved.liquid_tint,
+            saved.use_ambient_backdrop,
+        );
+        pili_core::set_download_limit_kbps_native(saved.download_limit_kbps);
         let rust_core = RustCoreSettings {
             proxy_port,
             enable_stream_proxy: saved.enable_stream_proxy,
@@ -824,6 +897,42 @@ impl PiliApp {
             danmaku_sending: false,
             toast_msg: None,
             toast_ticks: 0,
+            nav_layout: saved.nav_layout,
+            nav_collapsed: saved.nav_collapsed,
+            dismiss_login_banner: saved.dismiss_login_banner,
+            close_to_tray: saved.close_to_tray,
+            enable_smtc: saved.enable_smtc,
+            enable_aero_snap: saved.enable_aero_snap,
+            listen_queue: Vec::new(),
+            listen_queue_idx: 0,
+            listen_sleep_total_mins: 0,
+            listen_sleep_remaining_secs: None,
+            weekly_series: Vec::new(),
+            selected_weekly_num: 0,
+            ai_summary: None,
+            ai_summary_loading: false,
+            ai_summary_error: None,
+            video_notes: load_notes_from_disk(),
+            note_draft: String::new(),
+            note_marked_text: String::new(),
+            subtitle_tracks: Vec::new(),
+            msg_unread: MessageUnread::default(),
+            unread_msg_count: 0,
+            messages_tab: "reply",
+            messages_items: Vec::new(),
+            messages_loading: false,
+            messages_error: None,
+            blocked_tags: saved.blocked_tags,
+            filter_logs: load_filter_logs_from_disk(),
+            download_limit_kbps: saved.download_limit_kbps,
+            webdav_url: saved.webdav_url,
+            webdav_user: saved.webdav_user,
+            webdav_pass: saved.webdav_pass,
+            enable_gpu_hwnd: saved.enable_gpu_hwnd,
+            anime4k_preset: saved.anime4k_preset,
+            enable_gpu_danmaku: saved.enable_gpu_danmaku,
+            last_frame_bgra: None,
+            ocr_result_text: None,
         };
 
         app.bootstrap_bilibili(cx);
@@ -840,8 +949,13 @@ impl PiliApp {
         .to_string();
 
         PersistedSettings {
+            theme_mode: self.theme.theme_mode,
             is_dark: self.theme.is_dark,
             accent: self.theme.accent,
+            nav_layout: self.nav_layout,
+            nav_collapsed: self.nav_collapsed,
+            use_ambient_backdrop: self.theme.use_ambient_backdrop,
+            dismiss_login_banner: self.dismiss_login_banner,
             enable_danmaku_merge: self.rust_core.enable_danmaku_mask,
             show_hud_pill: self.show_hud_pill,
             enable_stream_proxy: self.rust_core.enable_stream_proxy,
@@ -868,6 +982,17 @@ impl PiliApp {
             danmaku_show_color: self.danmaku_prefs.show_color,
             danmaku_block_keywords: self.danmaku_prefs.block_keywords.clone(),
             blocked_ups: self.blocked_ups.clone(),
+            close_to_tray: self.close_to_tray,
+            enable_smtc: self.enable_smtc,
+            enable_aero_snap: self.enable_aero_snap,
+            blocked_tags: self.blocked_tags.clone(),
+            download_limit_kbps: self.download_limit_kbps,
+            webdav_url: self.webdav_url.clone(),
+            webdav_user: self.webdav_user.clone(),
+            webdav_pass: self.webdav_pass.clone(),
+            enable_gpu_hwnd: self.enable_gpu_hwnd,
+            anime4k_preset: self.anime4k_preset.clone(),
+            enable_gpu_danmaku: self.enable_gpu_danmaku,
         }
         .save();
     }
@@ -882,14 +1007,26 @@ impl PiliApp {
     }
 
     pub fn set_theme_accent(&mut self, accent: ThemeAccent, cx: &mut Context<Self>) {
-        self.theme = MiuixTheme::build(self.theme.is_dark, accent, self.theme.liquid_tint);
+        self.theme = MiuixTheme::build_full(
+            self.theme.theme_mode,
+            self.theme.is_dark,
+            accent,
+            self.theme.liquid_tint,
+            self.theme.use_ambient_backdrop,
+        );
         self.save_settings();
         self.show_toast(format!("主题配色已切换为「{}」", accent.name()), cx);
     }
 
     pub fn toggle_liquid_tint(&mut self, cx: &mut Context<Self>) {
         let next = !self.theme.liquid_tint;
-        self.theme = MiuixTheme::build(self.theme.is_dark, self.theme.accent, next);
+        self.theme = MiuixTheme::build_full(
+            self.theme.theme_mode,
+            self.theme.is_dark,
+            self.theme.accent,
+            next,
+            self.theme.use_ambient_backdrop,
+        );
         self.anims.set_switch("sw-liquid-tint", next);
         self.save_settings();
         cx.notify();
@@ -897,7 +1034,14 @@ impl PiliApp {
 
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         let next = !self.theme.is_dark;
-        self.theme = MiuixTheme::build(next, self.theme.accent, self.theme.liquid_tint);
+        let mode = if next { ThemeMode::Dark } else { ThemeMode::Light };
+        self.theme = MiuixTheme::build_full(
+            mode,
+            next,
+            self.theme.accent,
+            self.theme.liquid_tint,
+            self.theme.use_ambient_backdrop,
+        );
         self.anims.set_switch("sw-dark-mode", next);
         self.save_settings();
         cx.notify();
@@ -1070,15 +1214,19 @@ impl PiliApp {
     fn on_tick(&mut self, tick: u64, cx: &mut Context<Self>) {
         let mut dirty = false;
 
+        // 0. Drain Windows Tray & SMTC hardware media key commands every tick!
+        self.handle_native_commands(cx);
+
         // 1. Step all Miuix/BiliPai Folme physics springs at 60Hz!
         if self.anims.step_all() {
             dirty = true;
         }
 
-        // 2. Zero-copy latest video frame handoff from libmpv
+        // 2. Zero-copy latest video frame handoff from libmpv (stash BGRA for instant WinRT OCR!)
         let seq = self.mpv.current_frame_seq();
         if seq != self.last_frame_seq {
             if let Some(frame) = self.mpv.take_latest_frame() {
+                self.last_frame_bgra = Some((frame.width, frame.height, frame.bgra.clone()));
                 if let Some(rgba) = RgbaImage::from_raw(frame.width, frame.height, frame.bgra) {
                     if let Some(old) = self.video_frame_img.replace(Arc::new(RenderImage::new(
                         SmallVec::from_elem(Frame::new(rgba), 1),
@@ -1144,6 +1292,39 @@ impl PiliApp {
                     self.rust_core.proxy_stats = stats;
                     dirty = true;
                 }
+            }
+            // M5-B: Sync SMTC media overlay & tray tooltip ~1Hz + Listen sleep timer countdown
+            let title = self
+                .video_detail
+                .as_ref()
+                .map(|d| d.title.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(self.mpv_snap.media_title.as_str());
+            let artist = self
+                .video_detail
+                .as_ref()
+                .map(|d| d.up_name.as_str())
+                .unwrap_or("PiliNara");
+            crate::win_native::update_smtc(
+                self.enable_smtc,
+                title,
+                artist,
+                self.mpv_snap.has_media,
+                self.mpv_snap.playing,
+            );
+            if self.mpv_snap.has_media && !title.is_empty() {
+                crate::win_native::update_tray_tooltip(&format!("PiliNara — {title}"));
+            }
+            if let Some(rem) = self.listen_sleep_remaining_secs.as_mut() {
+                if *rem <= 1 {
+                    self.listen_sleep_remaining_secs = None;
+                    self.mpv.set_pause(true);
+                    self.mpv_snap.playing = false;
+                    self.show_toast("定时关闭时间到，已自动暂停播放", cx);
+                } else {
+                    *rem -= 1;
+                }
+                dirty = true;
             }
         }
 
@@ -1275,7 +1456,11 @@ impl PiliApp {
 
     /// Cleanly stops active video/live audio & releases GPU frame immediately when leaving Player or Live!
     fn stop_media_on_route_exit(&mut self, next: Route) {
-        if self.route == Route::Player && next != Route::Player {
+        if next != Route::Player {
+            crate::win_native::sync_video_child_hwnd(false, 0, 0, 0, 0);
+        }
+        // Allow seamless audio-only background playback when entering or staying on Listen!
+        if self.route == Route::Player && next != Route::Player && next != Route::Listen {
             self.play_generation = self.play_generation.wrapping_add(1);
             self.mpv.stop();
             self.mpv_snap.has_media = false;
@@ -1285,6 +1470,10 @@ impl PiliApp {
             if let Some(old) = self.video_frame_img.take() {
                 self.pending_drop_frames.push(old);
             }
+        }
+        if next == Route::Player && self.mpv_snap.audio_only {
+            self.mpv.set_audio_only(false);
+            self.mpv_snap.audio_only = false;
         }
         if self.route == Route::Live && next != Route::Live && self.active_live.is_some() {
             self.close_active_live(true);
@@ -1312,6 +1501,22 @@ impl PiliApp {
                 Route::Popular if self.feed_source != FeedSource::Popular => {
                     self.load_popular_feed(false, cx);
                     return;
+                }
+                Route::Weekly => {
+                    self.load_weekly_list(false, cx);
+                    return;
+                }
+                Route::Messages => {
+                    self.refresh_msg_unread(cx);
+                    self.load_messages(self.messages_tab, cx);
+                    return;
+                }
+                Route::Listen => {
+                    self.mpv.set_audio_only(true);
+                    self.mpv_snap.audio_only = true;
+                    if self.listen_queue.is_empty() && !self.cards.is_empty() {
+                        self.listen_queue = self.cards.iter().take(12).cloned().collect();
+                    }
                 }
                 Route::Dynamic => {
                     if self.dynamic_cards.is_empty() || self.dynamic_ups.is_empty() {
@@ -1619,24 +1824,46 @@ impl PiliApp {
         let key = ev.keystroke.key.as_str();
         let ctrl = ev.keystroke.modifiers.control || ev.keystroke.modifiers.platform;
         let alt = ev.keystroke.modifiers.alt;
+        let shift = ev.keystroke.modifiers.shift;
 
         // Global player hotkeys when NOT typing into a text input box!
         if target == InputTarget::None {
-            if self.route == Route::Player {
-                if alt && key.eq_ignore_ascii_case("p") {
+            if self.route == Route::Player || self.route == Route::Listen {
+                if alt && key.eq_ignore_ascii_case("p") && self.route == Route::Player {
                     self.toggle_mini_player(cx);
                     return;
                 }
+                // M5-B: 0-9 jumps to 0%-90% playback position!
+                if key.len() == 1 {
+                    if let Some(ch) = key.chars().next() {
+                        if ch.is_ascii_digit() {
+                            let pct = (ch as u8 - b'0') as f64 / 10.0;
+                            self.seek_ratio(pct, cx);
+                            self.show_osd(format!("⏩ 跳转至 {}%", (ch as u8 - b'0') * 10), Some(pct as f32), cx);
+                            return;
+                        }
+                    }
+                }
                 match key {
                     "left" => {
-                        self.seek_relative(-5.0, cx);
+                        self.seek_relative(if shift { -10.0 } else { -5.0 }, cx);
                         return;
                     }
                     "right" => {
+                        if shift {
+                            self.seek_relative(10.0, cx);
+                            return;
+                        }
                         if self.right_key_down_at.is_none() {
                             self.right_key_down_at = Some(Instant::now());
                         }
                         return;
+                    }
+                    "enter" => {
+                        if self.route == Route::Player {
+                            window.toggle_fullscreen();
+                            return;
+                        }
                     }
                     "up" => {
                         let next = (self.mpv_snap.volume_pct + 5.0).clamp(0.0, 400.0);
@@ -1722,6 +1949,10 @@ impl PiliApp {
                         self.block_keyword_draft.push_str(&clean);
                         self.block_keyword_marked.clear();
                     }
+                    InputTarget::NoteCompose => {
+                        self.note_draft.push_str(&clean);
+                        self.note_marked_text.clear();
+                    }
                     InputTarget::None => {}
                 }
                 cx.notify();
@@ -1773,6 +2004,13 @@ impl PiliApp {
                             self.block_keyword_draft.pop();
                         }
                     }
+                    InputTarget::NoteCompose => {
+                        if !self.note_marked_text.is_empty() {
+                            self.note_marked_text.pop();
+                        } else {
+                            self.note_draft.pop();
+                        }
+                    }
                     InputTarget::None => {}
                 }
                 cx.notify();
@@ -1800,6 +2038,7 @@ impl PiliApp {
                     }
                 }
                 InputTarget::BlockKeyword => self.add_danmaku_block_keyword(cx),
+                InputTarget::NoteCompose => self.add_video_note_current(cx),
                 InputTarget::SettingsSearch | InputTarget::None => {}
             },
             "escape" => {
@@ -1812,6 +2051,7 @@ impl PiliApp {
                 self.settings_search_marked.clear();
                 self.up_space_marked.clear();
                 self.block_keyword_marked.clear();
+                self.note_marked_text.clear();
                 cx.notify();
             }
             _ => {}
@@ -1844,6 +2084,7 @@ impl PiliApp {
                 InputTarget::SettingsSearch => Some((&self.settings_search, &self.settings_search_marked)),
                 InputTarget::UpSearch => Some((&self.up_space_search, &self.up_space_marked)),
                 InputTarget::BlockKeyword => Some((&self.block_keyword_draft, &self.block_keyword_marked)),
+                InputTarget::NoteCompose => Some((&self.note_draft, &self.note_marked_text)),
                 _ => None,
             }
         }
@@ -1932,6 +2173,11 @@ impl EntityInputHandler for PiliApp {
                 self.block_keyword_draft.push_str(&s);
                 true
             }
+            InputTarget::NoteCompose if !self.note_marked_text.is_empty() => {
+                let s = std::mem::take(&mut self.note_marked_text);
+                self.note_draft.push_str(&s);
+                true
+            }
             _ => false,
         };
         if changed {
@@ -1995,6 +2241,13 @@ impl EntityInputHandler for PiliApp {
                     cx.notify();
                 }
             }
+            InputTarget::NoteCompose => {
+                self.note_marked_text.clear();
+                if !filtered.is_empty() {
+                    self.note_draft.push_str(&filtered);
+                    cx.notify();
+                }
+            }
             InputTarget::None => {}
         }
     }
@@ -2036,6 +2289,10 @@ impl EntityInputHandler for PiliApp {
             }
             InputTarget::BlockKeyword => {
                 self.block_keyword_marked = filtered;
+                cx.notify();
+            }
+            InputTarget::NoteCompose => {
+                self.note_marked_text = filtered;
                 cx.notify();
             }
             InputTarget::None => {}
@@ -2161,6 +2418,7 @@ pub(super) fn feed_video_to_card(idx: usize, v: FeedVideo) -> VideoCardItem {
         up_name: v.up_name.into(),
         up_mid: v.up_mid,
         views_text: views_text.into(),
+        danmaku_text: format_count(v.danmaku_count).into(),
         date_text: date_text.into(),
         duration_text: format_duration(v.duration_sec).into(),
         badge: v.badge.into(),
@@ -2197,6 +2455,7 @@ fn build_placeholder_cards() -> Vec<VideoCardItem> {
             up_name: "pili_bili".into(),
             up_mid: 0,
             views_text: "加载中".into(),
+            danmaku_text: "--".into(),
             date_text: "刚刚".into(),
             duration_text: "--:--".into(),
             badge: "HD".into(),
