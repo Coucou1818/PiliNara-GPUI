@@ -37,6 +37,7 @@ pub fn render_listen_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
         .video_detail
         .as_ref()
         .and_then(|d| app.cover_cache.get(&d.cover_url).cloned());
+    let listen_bounds = app.listen_bar_bounds.clone();
     let speeds = [0.75, 1.0, 1.25, 1.5, 2.0];
     let timers: [(u32, &'static str); 4] = [
         (0, "关闭"),
@@ -116,8 +117,17 @@ pub fn render_listen_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                 .text_color(t.text_primary)
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, _, cx| {
+                                    let resume_pos = this.mpv_snap.position_sec;
                                     this.mpv.set_audio_only(false);
-                                    if this.current_bvid.is_some() || this.mpv_snap.has_media {
+                                    if let Some(bv) = this.current_bvid.clone() {
+                                        let cid = this
+                                            .episodes
+                                            .get(this.current_episode)
+                                            .map(|e| e.cid)
+                                            .or_else(|| this.video_detail.as_ref().map(|d| d.cid))
+                                            .unwrap_or(0);
+                                        this.open_bili_video_at(bv, cid, resume_pos, cx);
+                                    } else if this.mpv_snap.has_media {
                                         this.navigate(Route::Player, cx);
                                     } else {
                                         this.show_toast("已恢复视频解码模式", cx);
@@ -135,17 +145,13 @@ pub fn render_listen_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                         .gap(px(16.0))
                         .child(
                             div()
-                                .w(px(196.0))
-                                .h(px(196.0))
-                                .rounded_full()
+                                .w(px(210.0))
+                                .h(px(210.0))
+                                .rounded(px(22.0))
                                 .overflow_hidden()
-                                .bg(linear_gradient(
-                                    135.0,
-                                    linear_color_stop(t.accent_blue.opacity(0.45), 0.0),
-                                    linear_color_stop(t.accent_pink.opacity(0.45), 1.0),
-                                ))
-                                .border_4()
-                                .border_color(t.border_glass)
+                                .bg(t.bg_elevated)
+                                .border_1()
+                                .border_color(t.border_subtle)
                                 .shadow_xl()
                                 .flex()
                                 .items_center()
@@ -154,11 +160,12 @@ pub fn render_listen_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                     Some(h) => img(h)
                                         .w_full()
                                         .h_full()
+                                        .rounded(px(20.0))
                                         .object_fit(ObjectFit::Cover)
                                         .into_any_element(),
                                     None => div()
                                         .text_size(px(52.0))
-                                        .text_color(rgb(0xFFFFFF))
+                                        .text_color(t.accent_blue)
                                         .child("♫")
                                         .into_any_element(),
                                 }),
@@ -221,18 +228,53 @@ pub fn render_listen_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                 .child(
                                     div()
                                         .id("listen-progress")
+                                        .relative()
                                         .w_full()
-                                        .h(px(8.0))
-                                        .rounded_full()
-                                        .bg(t.bg_elevated)
+                                        .h(px(16.0))
+                                        .flex()
+                                        .items_center()
                                         .cursor_pointer()
-                                        .overflow_hidden()
+                                        .child(
+                                            div().absolute().inset_0().child(
+                                                canvas(
+                                                    |_, _, _| {},
+                                                    move |bounds, _, _, _| {
+                                                        let bx: f32 = bounds.origin.x.into();
+                                                        let bw: f32 = bounds.size.width.into();
+                                                        if bw > 10.0 {
+                                                            *listen_bounds.lock() = (bx, bw);
+                                                        }
+                                                    },
+                                                )
+                                                .size_full(),
+                                            ),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                                cx.stop_propagation();
+                                                let (bar_x, bar_w) =
+                                                    *this.listen_bar_bounds.lock();
+                                                let x: f32 = ev.position.x.into();
+                                                let r = ((x - bar_x) / bar_w.max(1.0))
+                                                    .clamp(0.0, 1.0);
+                                                this.seek_ratio(r as f64, cx);
+                                            }),
+                                        )
                                         .child(
                                             div()
-                                                .h_full()
-                                                .w(relative(ratio))
+                                                .w_full()
+                                                .h(px(7.0))
                                                 .rounded_full()
-                                                .bg(t.accent_blue),
+                                                .bg(t.bg_elevated)
+                                                .overflow_hidden()
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .w(relative(ratio))
+                                                        .rounded_full()
+                                                        .bg(t.accent_blue),
+                                                ),
                                         ),
                                 )
                                 .child(
