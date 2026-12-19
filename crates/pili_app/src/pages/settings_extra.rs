@@ -1303,7 +1303,7 @@ pub fn render_about_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl I
         ("M", "静音 / 取消静音"),
         ("D", "一键开关屏幕弹幕"),
         ("W", "切换宽屏剧场模式 / 右侧检查器"),
-        ("F / Enter / 双击", "切换沉浸全屏模式"),
+        ("F / Enter / 双击", "切换真正的视频全屏模式（自动隐藏标题栏、侧栏与检查器）"),
         ("Alt + P / [ / ]", "切换置顶迷你画中画 · 上一集 / 下一集"),
     ];
 
@@ -1321,14 +1321,14 @@ pub fn render_about_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl I
                     div()
                         .text_size(px(12.0))
                         .text_color(t.text_muted)
-                        .child("设置  ›  关于 PiliNara-GPUI"),
+                        .child("设置  ›  关于 BiliPaw"),
                 )
                 .child(
                     div()
                         .text_size(px(24.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(t.text_primary)
-                        .child("PiliNara-GPUI · M5 液态玻璃旗舰版"),
+                        .child("BiliPaw · 纯正 Miuix 旗舰版"),
                 ),
         )
         .child(
