@@ -1,30 +1,40 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod anim;
+mod anime4k;
+mod backup;
 mod components;
 mod covers;
 mod danmaku;
 mod pages;
 mod state;
 mod theme;
+mod win_native;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use pili_mpv::AudioNormMode;
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use crate::components::login_modal::render_login_modal;
 use crate::components::nav_rail::render_nav_rail;
-use crate::components::overlays::{render_bangumi_modal, render_context_menu, render_lightbox};
+use crate::components::overlays::{
+    render_bangumi_modal, render_context_menu, render_lightbox, render_ocr_modal,
+};
 use crate::components::titlebar::render_titlebar;
+use crate::components::top_bar::render_content_top_bar;
 use crate::pages::download::render_download_page;
 use crate::pages::dynamic::render_dynamic_page;
 use crate::pages::home::render_home_page;
 use crate::pages::library::render_library_page;
+use crate::pages::listen::render_listen_page;
 use crate::pages::live::render_live_page;
+use crate::pages::messages::render_messages_page;
 use crate::pages::player::render_player_page;
 use crate::pages::settings::render_settings_page;
 use crate::pages::space::render_up_space_page;
 use crate::state::{InputTarget, PiliApp, Route, SettingsCategory};
+use crate::theme::NavLayout;
 
 actions!(
     pili_app,
@@ -47,7 +57,15 @@ impl Render for PiliApp {
         div()
             .relative()
             .size_full()
-            .bg(t.bg_canvas)
+            .bg(if t.use_ambient_backdrop {
+                linear_gradient(
+                    130.0,
+                    linear_color_stop(t.ambient_left, 0.0),
+                    linear_color_stop(t.ambient_right, 1.0),
+                )
+            } else {
+                t.bg_canvas.into()
+            })
             .font_family(t.font_sans)
             .text_color(t.text_primary)
             .flex()
@@ -87,10 +105,12 @@ impl Render for PiliApp {
                     this.settings_search_marked.clear();
                     this.up_space_marked.clear();
                     this.block_keyword_marked.clear();
+                    this.note_marked_text.clear();
                     this.show_audio_popover = false;
                     this.show_quality_menu = false;
                     this.context_menu = None;
                     this.lightbox_url = None;
+                    this.ocr_result_text = None;
                     this.active_bangumi_modal = None;
                     this.close_login_modal(cx);
                 }
@@ -111,23 +131,26 @@ impl Render for PiliApp {
             .when(!(self.route == Route::Player && self.mini_player_mode), |d| {
                 d.child(render_titlebar(self, cx))
             })
-            // 2. Main Body: 68px Floating Left Rail + Active Route Page
-            .child(
-                div()
+            // 2. Main Body: Adaptive Left / Right / Bottom Nav + Content Top Bar + Route Page
+            .child({
+                let is_mini = self.route == Route::Player && self.mini_player_mode;
+                let show_top_bar = !is_mini
+                    && !matches!(self.route, Route::Player | Route::Settings | Route::UpSpace);
+                let p = self.anims.page_enter.value.clamp(0.0, 1.0);
+                let slide_y = ((1.0 - p) * 14.0).max(0.0);
+                let content_col = div()
                     .flex_1()
-                    .w_full()
+                    .min_w_0()
+                    .h_full()
                     .overflow_hidden()
                     .flex()
-                    .when(!(self.route == Route::Player && self.mini_player_mode), |d| {
-                        d.child(render_nav_rail(self, cx))
-                    })
-                    .child({
-                        let p = self.anims.page_enter.value.clamp(0.0, 1.0);
-                        let slide_y = ((1.0 - p) * 14.0).max(0.0);
+                    .flex_col()
+                    .when(show_top_bar, |d| d.child(render_content_top_bar(self, cx)))
+                    .child(
                         div()
                             .flex_1()
                             .min_w_0()
-                            .h_full()
+                            .min_h_0()
                             .overflow_hidden()
                             .flex()
                             .pt(px(slide_y))
@@ -138,6 +161,12 @@ impl Render for PiliApp {
                                 }
                                 Route::Library => {
                                     render_library_page(self, window, cx).into_any_element()
+                                }
+                                Route::Listen => {
+                                    render_listen_page(self, cx).into_any_element()
+                                }
+                                Route::Messages => {
+                                    render_messages_page(self, cx).into_any_element()
                                 }
                                 Route::UpSpace => {
                                     render_up_space_page(self, window, cx).into_any_element()
@@ -151,9 +180,37 @@ impl Render for PiliApp {
                                     render_settings_page(self, cx).into_any_element()
                                 }
                                 _ => render_home_page(self, window, cx).into_any_element(),
-                            })
-                    }),
-            )
+                            }),
+                    );
+
+                match self.nav_layout {
+                    NavLayout::Bottom => div()
+                        .flex_1()
+                        .w_full()
+                        .overflow_hidden()
+                        .flex()
+                        .flex_col()
+                        .child(content_col)
+                        .when(!is_mini, |d| d.child(render_nav_rail(self, cx)))
+                        .into_any_element(),
+                    NavLayout::Right => div()
+                        .flex_1()
+                        .w_full()
+                        .overflow_hidden()
+                        .flex()
+                        .child(content_col)
+                        .when(!is_mini, |d| d.child(render_nav_rail(self, cx)))
+                        .into_any_element(),
+                    NavLayout::Left => div()
+                        .flex_1()
+                        .w_full()
+                        .overflow_hidden()
+                        .flex()
+                        .when(!is_mini, |d| d.child(render_nav_rail(self, cx)))
+                        .child(content_col)
+                        .into_any_element(),
+                }
+            })
             // 3. Hermes-inspired Ctrl+K Live Search & BV Jump Command Palette
             .when(self.show_command_palette, |d| {
                 d.child(render_command_palette(self, cx))
@@ -173,6 +230,10 @@ impl Render for PiliApp {
             // 7. Full-Screen Image Lightbox (Comment Pictures & Dynamic Draw Images)
             .when_some(self.lightbox_url.clone(), |d, url| {
                 d.child(render_lightbox(self, &url, cx))
+            })
+            // 8. M5-D WinRT OCR Recognized Text Modal
+            .when_some(self.ocr_result_text.clone(), |d, txt| {
+                d.child(render_ocr_modal(self, &txt, cx))
             })
             // 5. Floating Miuix Toast Pill with Folme Spring Slide
             .when_some(self.toast_msg.clone(), |d, msg| {
@@ -503,8 +564,16 @@ fn main() {
             ..Default::default()
         };
 
-        cx.open_window(options, |_, cx| cx.new(PiliApp::new))
-            .expect("failed to open PiliNara GPUI window");
+        cx.open_window(options, |window, cx| {
+            let saved = crate::theme::PersistedSettings::load();
+            if let Ok(wh) = HasWindowHandle::window_handle(window) {
+                if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                    win_native::register_main_hwnd(h.hwnd.get(), saved.enable_aero_snap);
+                }
+            }
+            cx.new(PiliApp::new)
+        })
+        .expect("failed to open PiliNara GPUI window");
         cx.activate(true);
     });
 }

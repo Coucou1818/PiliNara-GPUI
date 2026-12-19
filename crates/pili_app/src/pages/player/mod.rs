@@ -1,4 +1,5 @@
 mod inspector;
+mod notes_tab;
 
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -223,13 +224,45 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                     this.set_volume_pct(next, cx);
                     this.show_osd(format!("🔊 音量 {:.0}%", next), Some((next / 400.0) as f32), cx);
                 }))
-                // Real libmpv video frame OR cover backdrop
-                .child(
+                // Real libmpv video frame OR cover backdrop (+ optional zero-copy GPU child HWND sync)
+                .child({
+                    let gpu_hwnd_on = app.enable_gpu_hwnd
+                        && !app.show_command_palette
+                        && !app.show_audio_popover
+                        && !app.show_quality_menu
+                        && !app.show_login_modal
+                        && app.context_menu.is_none()
+                        && app.ocr_result_text.is_none()
+                        && app.active_bangumi_modal.is_none()
+                        && app.lightbox_url.is_none();
                     div()
                         .absolute()
                         .inset_0()
-                        .child(img(stage_img).w_full().h_full().object_fit(ObjectFit::Contain)),
-                )
+                        .child(canvas(
+                            |_, _, _| {},
+                            move |bounds, _, window, _| {
+                                if gpu_hwnd_on {
+                                    let scale = window.scale_factor();
+                                    let x: f32 = bounds.origin.x.into();
+                                    let y: f32 = bounds.origin.y.into();
+                                    let w: f32 = bounds.size.width.into();
+                                    let h: f32 = bounds.size.height.into();
+                                    // Reserve bottom 68px strip for GPUI floating transport bar (zero airspace overlap!)
+                                    let bottom_reserve = (68.0 * scale) as i32;
+                                    crate::win_native::sync_video_child_hwnd(
+                                        true,
+                                        (x * scale) as i32,
+                                        (y * scale) as i32,
+                                        (w * scale) as i32,
+                                        ((h * scale) as i32 - bottom_reserve).max(80),
+                                    );
+                                } else {
+                                    crate::win_native::sync_video_child_hwnd(false, 0, 0, 0, 0);
+                                }
+                            },
+                        ))
+                        .child(img(stage_img).w_full().h_full().object_fit(ObjectFit::Contain))
+                })
                 // Silky 60fps Collision-Free & WebMask-Aware Bilibili Danmaku Overlay
                 .when(app.show_danmaku && !visible_danmaku.is_empty(), |d| {
                     d.children(visible_danmaku.into_iter().map(
@@ -874,6 +907,46 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                                             ))
                                                             .child("弹"),
                                                     )
+                                                    // M5-D WinRT OCR button
+                                                    .when(!app.mini_player_mode, |el| {
+                                                        el.child(
+                                                            div()
+                                                                .id("btn-ocr-frame")
+                                                                .px(px(7.0))
+                                                                .h(px(26.0))
+                                                                .rounded(px(7.0))
+                                                                .hover(|s| s.bg(rgba(0xFFFFFF1C)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .font_family(t.font_mono)
+                                                                .text_size(px(10.5))
+                                                                .text_color(rgb(0xFFFFFF))
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.run_pause_frame_ocr(cx);
+                                                                }))
+                                                                .child("OCR"),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .id("btn-to-listen")
+                                                                .w(px(28.0))
+                                                                .h(px(28.0))
+                                                                .rounded(px(8.0))
+                                                                .hover(|s| s.bg(rgba(0xFFFFFF1C)))
+                                                                .flex()
+                                                                .items_center()
+                                                                .justify_center()
+                                                                .text_size(px(13.0))
+                                                                .text_color(rgb(0xFFFFFF))
+                                                                .cursor_pointer()
+                                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                                    this.enter_listen_mode(cx);
+                                                                }))
+                                                                .child("♫"),
+                                                        )
+                                                    })
                                                     // Mini-player / PiP mode toggle
                                                     .child(
                                                         div()

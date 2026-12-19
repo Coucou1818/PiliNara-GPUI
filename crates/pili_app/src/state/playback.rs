@@ -554,6 +554,7 @@ impl PiliApp {
                     }
                     app.danmaku_entries = entries;
                     app.scheduled_danmaku = scheduled;
+                    app.sync_gpu_danmaku_ass();
                     if !curve.is_empty() {
                         app.density_curve = curve;
                     }

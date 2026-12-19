@@ -24,6 +24,59 @@ pub fn render_download_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
         // Hero Banner
         .child(
             miuix_card(t)
+                .px(px(16.0))
+                .py(px(10.0))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(t.text_secondary)
+                        .child("全局下载限速（pili_core 令牌桶实时生效）"),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .children(
+                            [(0u64, "不限速"), (2048, "2 MB/s"), (5120, "5 MB/s"), (10240, "10 MB/s"), (20480, "20 MB/s")]
+                                .into_iter()
+                                .map(|(kbps, label)| {
+                                    let active = app.download_limit_kbps == kbps;
+                                    div()
+                                        .id(SharedString::from(format!("dl-lim-{kbps}")))
+                                        .h(px(28.0))
+                                        .px(px(10.0))
+                                        .rounded(px(9.0))
+                                        .bg(if active { t.nav_active_bg } else { t.bg_elevated })
+                                        .border_1()
+                                        .border_color(if active {
+                                            t.accent_blue.opacity(0.55)
+                                        } else {
+                                            t.border_subtle
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .font_family(t.font_mono)
+                                        .text_size(px(11.0))
+                                        .text_color(if active {
+                                            t.nav_active_fg
+                                        } else {
+                                            t.text_secondary
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_download_limit_kbps(kbps, cx);
+                                        }))
+                                        .child(label)
+                                }),
+                        ),
+                ),
+        )
+        .child(
+            miuix_card(t)
                 .p(px(18.0))
                 .flex()
                 .items_center()
@@ -71,6 +124,26 @@ pub fn render_download_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                         .flex()
                         .items_center()
                         .gap(px(8.0))
+                        .child(
+                            div()
+                                .id("dl-split-play")
+                                .h(px(34.0))
+                                .px(px(13.0))
+                                .rounded(px(10.0))
+                                .bg(t.bg_elevated)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .hover(|s| s.bg(t.bg_card_hover))
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .text_color(t.text_primary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_offline_split_track_dialog(cx);
+                                }))
+                                .child("▶ 离线分轨播放"),
+                        )
                         .child(
                             div()
                                 .id("dl-refresh-local")

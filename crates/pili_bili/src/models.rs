@@ -419,6 +419,62 @@ pub struct BangumiRankItem {
     pub badge: String,
 }
 
+// ============================================================================
+// M5 Models: AI Summary, Weekly Must-Watch, Subtitles, Message Center
+// ============================================================================
+
+#[derive(Debug, Clone)]
+pub struct AiOutlinePart {
+    pub title: String,
+    pub timestamp_sec: f64,
+    pub points: Vec<(f64, String)>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AiSummary {
+    pub summary: String,
+    pub outline: Vec<AiOutlinePart>,
+}
+
+#[derive(Debug, Clone)]
+pub struct WeeklySeriesEntry {
+    pub number: u32,
+    pub subject: String,
+    pub name: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct BccSubtitleItem {
+    pub id: u64,
+    pub lan: String,
+    pub lan_doc: String,
+    pub subtitle_url: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MessageUnread {
+    pub reply: u32,
+    pub at: u32,
+    pub like: u32,
+    pub sys_msg: u32,
+}
+
+impl MessageUnread {
+    pub fn total(&self) -> u32 {
+        self.reply + self.at + self.like + self.sys_msg
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct MessageItem {
+    pub id: u64,
+    pub sender: String,
+    pub title: String,
+    pub preview: String,
+    pub time_text: String,
+    pub bvid: Option<String>,
+}
+
 pub fn quality_label(qn: u32) -> &'static str {
     match qn {
         127 => "8K 超高清",

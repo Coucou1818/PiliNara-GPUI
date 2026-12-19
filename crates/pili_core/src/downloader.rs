@@ -109,6 +109,24 @@ impl DownloadRegistry {
 }
 
 static DOWNLOAD_REGISTRY: OnceLock<DownloadRegistry> = OnceLock::new();
+static GLOBAL_LIMIT_KBPS: AtomicU64 = AtomicU64::new(0);
+
+/// Sets global download bandwidth limit in KiB/s (`0` = unlimited).
+pub fn set_download_limit_kbps(kbps: u64) {
+    GLOBAL_LIMIT_KBPS.store(kbps, Ordering::Relaxed);
+}
+
+async fn throttle_bytes(bytes_len: u64) {
+    let limit_kbps = GLOBAL_LIMIT_KBPS.load(Ordering::Relaxed);
+    if limit_kbps == 0 || bytes_len == 0 {
+        return;
+    }
+    let bps = limit_kbps * 1024;
+    let micros = (bytes_len.saturating_mul(1_000_000)) / bps.max(1024);
+    if micros >= 1_000 {
+        tokio::time::sleep(Duration::from_micros(micros.min(500_000))).await;
+    }
+}
 
 fn registry() -> &'static DownloadRegistry {
     DOWNLOAD_REGISTRY.get_or_init(DownloadRegistry::new)
@@ -573,6 +591,7 @@ async fn run_chunked_download(
                                 buf.extend_from_slice(&bytes);
                                 added_bytes += n as u64;
                                 task.downloaded.fetch_add(n as u64, Ordering::Relaxed);
+                                throttle_bytes(n as u64).await;
                                 if buf.len() > expected_len {
                                     read_err = Some("chunk overflow".to_string());
                                     break;
@@ -787,6 +806,7 @@ async fn run_single_stream_download(
                     }
                     received += chunk.len() as u64;
                     task.downloaded.store(received, Ordering::Relaxed);
+                    throttle_bytes(chunk.len() as u64).await;
                 }
                 Ok(Some(Err(e))) => {
                     stream_err = Some(format!("CDN[{url_idx}] stream error: {e}"));
