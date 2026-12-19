@@ -20,8 +20,8 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
         format!("弹幕 {}", app.danmaku_entries.len()).into()
     };
 
-    // Top segmented tab sliding indicator: inner width = 356 - 28(pad) - 8(bar pad) = 320px; 5 tabs = 64px each
-    let tab_pill_left = app.anims.inspector_tab_idx.value * 64.0;
+    // Top segmented tab sliding indicator: inner width = 320px; 6 tabs = 53.3px each
+    let tab_pill_left = app.anims.inspector_tab_idx.value * 53.3;
 
     div()
         .w(px(356.0))
@@ -51,7 +51,7 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                         .absolute()
                         .top(px(4.0))
                         .left(px(4.0 + tab_pill_left))
-                        .w(px(64.0))
+                        .w(px(53.3))
                         .h(px(32.0))
                         .rounded(px(10.0))
                         .bg(linear_gradient(
@@ -98,6 +98,15 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                     }),
                 ))
                 .child(segment_tab(
+                    "tab-notes",
+                    "笔记",
+                    tab == InspectorTab::Notes,
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.set_inspector_tab(InspectorTab::Notes, cx);
+                    }),
+                ))
+                .child(segment_tab(
                     "tab-media",
                     "属性",
                     tab == InspectorTab::MediaInfo,
@@ -122,6 +131,9 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                     InspectorTab::Comments => render_comments_tab(app, cx).into_any_element(),
                     InspectorTab::Danmaku => render_danmaku_tab(app, cx).into_any_element(),
                     InspectorTab::Related => render_related_tab(app, cx).into_any_element(),
+                    InspectorTab::Notes => {
+                        super::notes_tab::render_notes_ai_tab(app, cx).into_any_element()
+                    }
                     InspectorTab::MediaInfo => render_media_info_tab(app).into_any_element(),
                 }),
         )
