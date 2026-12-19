@@ -830,12 +830,12 @@ impl BiliClient {
         })
     }
 
-    /// Checks latest GitHub release/commit status for PiliNara-GPUI About page.
+    /// Checks latest GitHub release/commit status for BiliPaw About page.
     pub fn check_latest_github_version(&self) -> Result<String, String> {
         self.rt.block_on(async {
             let resp = self
                 .http
-                .get("https://github.com/Coucou1818/PiliNara-GPUI/releases/latest")
+                .get("https://github.com/Coucou1818/bilipaw/releases/latest")
                 .timeout(std::time::Duration::from_secs(6))
                 .send()
                 .await
@@ -844,7 +844,7 @@ impl BiliClient {
             if let Some(tag) = final_url.split("/tag/").nth(1) {
                 Ok(format!("最新 Release：{tag}"))
             } else {
-                Ok("已是最新主线构建版（PiliNara-GPUI M4 · main）".into())
+                Ok("已是最新主线构建版（BiliPaw · main）".into())
             }
         })
     }
@@ -905,9 +905,15 @@ fn parse_dynamic_rich_item(item: &Value) -> DynamicRichItem {
         .unwrap_or("")
         .trim()
         .to_string();
+    let opus_title = major["opus"]["title"].as_str().unwrap_or("").trim();
+    let opus_summary = major["opus"]["summary"]["text"].as_str().unwrap_or("").trim();
     if text.is_empty() {
-        if let Some(opus_text) = major["opus"]["summary"]["text"].as_str() {
-            text = opus_text.trim().to_string();
+        if !opus_title.is_empty() && !opus_summary.is_empty() && opus_summary != opus_title {
+            text = format!("{opus_title} — {opus_summary}");
+        } else if !opus_title.is_empty() {
+            text = opus_title.to_string();
+        } else if !opus_summary.is_empty() {
+            text = opus_summary.to_string();
         } else if let Some(art_title) = major["article"]["title"].as_str() {
             text = art_title.trim().to_string();
         }
