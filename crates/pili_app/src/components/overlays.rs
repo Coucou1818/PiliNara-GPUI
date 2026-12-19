@@ -85,6 +85,18 @@ pub fn render_context_menu(
                         this.add_to_watch_later(bvid_wl.clone(), cx);
                     }
                 })))
+                .child({
+                    let bvid_l = menu.bvid.clone();
+                    let cid_l = menu.cid;
+                    let title_l = menu.title.clone();
+                    let up_l = menu.up_name.clone();
+                    ctx_row("ctx-listen", "♫", "加入「听视频」队列", t, cx.listener(move |this, _, _, cx| {
+                        this.context_menu = None;
+                        if !bvid_l.is_empty() {
+                            this.enqueue_listen_card(bvid_l.clone(), cid_l, title_l.clone(), up_l.clone(), up_mid, cx);
+                        }
+                    }))
+                })
                 .child(ctx_row("ctx-copy", "📋", "复制 BV 号与链接", t, cx.listener(move |this, _, _, cx| {
                     this.context_menu = None;
                     if !bvid_copy.is_empty() {
@@ -342,7 +354,7 @@ pub fn render_bangumi_modal(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                                                 .rounded(px(12.0))
                                                 .bg(if detail.following {
                                                     t.bg_elevated
-                                                } else {
+                                                 } else {
                                                     t.accent_pink.opacity(0.22)
                                                 })
                                                 .border_1()
@@ -450,4 +462,112 @@ pub fn render_bangumi_modal(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                 ),
         )
         .into_any_element()
+}
+
+/// M5-D WinRT OCR Recognized Text Modal (auto-copied to clipboard).
+pub fn render_ocr_modal(app: &PiliApp, text: &str, cx: &mut Context<PiliApp>) -> impl IntoElement {
+    let t = &app.theme;
+    let copy_txt = text.to_string();
+    div()
+        .id("ocr-modal-backdrop")
+        .absolute()
+        .inset_0()
+        .bg(rgba(0x0000007C))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(32.0))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, _, _, cx| {
+                this.ocr_result_text = None;
+                cx.notify();
+            }),
+        )
+        .child(
+            div()
+                .w(px(540.0))
+                .max_h(px(420.0))
+                .p(px(18.0))
+                .rounded(px(20.0))
+                .bg(t.bg_surface)
+                .border_1()
+                .border_color(t.border_glass)
+                .shadow_2xl()
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(15.0))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(t.text_primary)
+                                .child("画面 OCR 文字识别结果（已复制）"),
+                        )
+                        .child(
+                            div()
+                                .id("ocr-close-btn")
+                                .w(px(26.0))
+                                .h(px(26.0))
+                                .rounded(px(8.0))
+                                .hover(|s| s.bg(t.bg_card_hover))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_color(t.text_secondary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.ocr_result_text = None;
+                                    cx.notify();
+                                }))
+                                .child("×"),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("ocr-text-scroll")
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .p(px(12.0))
+                        .rounded(px(12.0))
+                        .bg(t.bg_card)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .font_family(t.font_mono)
+                        .text_size(px(12.5))
+                        .line_height(px(20.0))
+                        .text_color(t.text_primary)
+                        .child(text.to_string()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .child(
+                            div()
+                                .id("ocr-recopy-btn")
+                                .h(px(32.0))
+                                .px(px(14.0))
+                                .rounded(px(10.0))
+                                .bg(t.accent_blue)
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xFFFFFF))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy_txt.clone()));
+                                    this.show_toast("已重新复制到剪贴板", cx);
+                                }))
+                                .child("重新复制"),
+                        ),
+                ),
+        )
 }
