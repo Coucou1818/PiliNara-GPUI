@@ -79,6 +79,10 @@ impl PiliApp {
 
     pub fn toggle_nav_collapsed(&mut self, cx: &mut Context<Self>) {
         self.nav_collapsed = !self.nav_collapsed;
+        self.anims.set_switch("sw-nav-collapse", self.nav_collapsed);
+        self.anims
+            .nav_rail_width
+            .set_target(if self.nav_collapsed { 64.0 } else { 180.0 });
         self.save_settings();
         cx.notify();
     }
@@ -126,6 +130,8 @@ impl PiliApp {
             title: title.clone(),
             up_name,
             up_mid,
+            views: 0,
+            pubdate: 0,
             views_text: "".into(),
             danmaku_text: "".into(),
             date_text: "".into(),
@@ -702,7 +708,7 @@ impl PiliApp {
 
     pub fn export_local_zip_backup(&mut self, cx: &mut Context<Self>) {
         let Some(dest) = rfd::FileDialog::new()
-            .set_file_name("pilinara-backup.zip")
+            .set_file_name("bilipaw-backup.zip")
             .add_filter("ZIP 备份", &["zip"])
             .save_file()
         else {
