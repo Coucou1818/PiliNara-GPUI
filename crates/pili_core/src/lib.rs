@@ -160,6 +160,10 @@ pub fn remove_download_native(task_id: u64) {
     downloader::remove_download(task_id);
 }
 
+pub fn set_download_limit_kbps_native(kbps: u64) {
+    downloader::set_download_limit_kbps(kbps);
+}
+
 pub fn mux_to_mp4_native(
     video_path: &str,
     audio_path: Option<&str>,
