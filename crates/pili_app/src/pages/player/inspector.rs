@@ -9,24 +9,14 @@ use crate::theme::MiuixTheme;
 pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
     let t = &app.theme;
     let tab = app.inspector_tab;
-    let comment_tab_label: SharedString = if app.comments.is_empty() {
-        "评论".into()
-    } else {
-        format!("评论 {}", app.comments.len()).into()
-    };
-    let dm_tab_label: SharedString = if app.danmaku_entries.is_empty() {
-        "弹幕".into()
-    } else {
-        format!("弹幕 {}", app.danmaku_entries.len()).into()
-    };
 
-    // Top segmented tab sliding indicator: inner width = 320px; 6 tabs = 53.3px each
+    // Top segmented tab sliding indicator: inner width = 320px; 6 clean 2-char tabs = 53.3px each
     let tab_pill_left = app.anims.inspector_tab_idx.value * 53.3;
 
     div()
         .w(px(356.0))
         .h_full()
-        .rounded(px(20.0))
+        .rounded(px(16.0))
         .bg(t.bg_surface)
         .border_1()
         .border_color(t.border_subtle)
@@ -40,7 +30,7 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                 .relative()
                 .w_full()
                 .p(px(4.0))
-                .rounded(px(13.0))
+                .rounded(px(12.0))
                 .bg(t.bg_card)
                 .border_1()
                 .border_color(t.border_subtle)
@@ -53,12 +43,8 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                         .left(px(4.0 + tab_pill_left))
                         .w(px(53.3))
                         .h(px(32.0))
-                        .rounded(px(10.0))
-                        .bg(linear_gradient(
-                            135.0,
-                            linear_color_stop(t.accent_blue, 0.0),
-                            linear_color_stop(t.accent_cyan, 1.0),
-                        ))
+                        .rounded(px(9.0))
+                        .bg(t.accent_blue)
                         .shadow_sm(),
                 )
                 .child(segment_tab(
@@ -72,7 +58,7 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                 ))
                 .child(segment_tab(
                     "tab-comments",
-                    comment_tab_label,
+                    "评论",
                     tab == InspectorTab::Comments,
                     t,
                     cx.listener(|this, _, _, cx| {
@@ -81,7 +67,7 @@ pub(super) fn render_inspector(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl
                 ))
                 .child(segment_tab(
                     "tab-danmaku",
-                    dm_tab_label,
+                    "弹幕",
                     tab == InspectorTab::Danmaku,
                     t,
                     cx.listener(|this, _, _, cx| {
@@ -156,9 +142,9 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
 
     let up_name: SharedString = detail
         .map(|d| d.up_name.clone().into())
-        .unwrap_or_else(|| "本地媒体 / PiliNara".into());
+        .unwrap_or_else(|| "本地媒体 / BiliPaw".into());
 
-    let up_avatar = detail.and_then(|d| app.cover_cache.get(&d.up_face).cloned());
+    let up_avatar = detail.and_then(|d| app.resolve_avatar(&d.up_face));
 
     let up_sub: SharedString = detail
         .map(|d| format!("UID {} · {}", d.up_mid, d.bvid).into())
@@ -193,7 +179,7 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
         .filter(|d| !d.desc.trim().is_empty())
         .map(|d| d.desc.clone().into())
         .unwrap_or_else(|| {
-            "搭载 PiliNara 纯 Rust + GPUI 原生播放内核与 pili_core 多 CDN 并发代理加速，支持 @pilinara_norm 响度均衡与 alimiter 400% 防削波增益。".into()
+            "搭载 BiliPaw 纯 Rust + GPUI 原生播放内核与 pili_core 多 CDN 并发代理加速，支持 @pilinara_norm 响度均衡与 alimiter 400% 防削波增益。".into()
         });
 
     let share_bvid = detail.map(|d| d.bvid.clone());
@@ -240,6 +226,7 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
                                     Some(av) => img(av)
                                         .w_full()
                                         .h_full()
+                                        .rounded_full()
                                         .object_fit(ObjectFit::Cover)
                                         .into_any_element(),
                                     None => div()
@@ -490,6 +477,7 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap(px(8.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.switch_episode(idx, cx);
@@ -497,12 +485,14 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
                         .child(
                             div()
                                 .flex_1()
+                                .min_w_0()
                                 .overflow_hidden()
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
                                 .child(
                                     div()
+                                        .flex_shrink_0()
                                         .font_family(t.font_mono)
                                         .text_size(px(11.5))
                                         .font_weight(FontWeight::BOLD)
@@ -515,6 +505,10 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
                                         .text_size(px(12.5))
                                         .font_weight(if active {
                                             FontWeight::SEMIBOLD
@@ -527,6 +521,7 @@ fn render_intro_tab(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElemen
                         )
                         .child(
                             div()
+                                .flex_shrink_0()
                                 .font_family(t.font_mono)
                                 .text_size(px(11.0))
                                 .text_color(if active {
