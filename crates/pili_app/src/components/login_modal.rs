@@ -200,7 +200,7 @@ pub fn render_login_modal(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                     .border_color(t.border_subtle)
                                     .text_size(px(12.0))
                                     .text_color(t.text_secondary)
-                                    .child("会话已安全保存在本地 %LOCALAPPDATA%\\PiliNara-GPUI\\session.json，支持 1080P60 / 4K 与个性化推荐流。"),
+                                    .child("会话已安全保存在本地 %LOCALAPPDATA%\\BiliPaw\\session.json，支持 1080P60 / 4K 与个性化推荐流。"),
                             )
                             .child(
                                 div()

@@ -46,12 +46,12 @@ jobs:
       - name: Fetch libmpv-2.dll and package portable ZIP
         shell: pwsh
         run: |
-          $dist = Join-Path $PWD "dist\PiliNara-GPUI"
+          $dist = Join-Path $PWD "dist\BiliPaw"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
-          Copy-Item -Force "target\release\pili_app.exe" (Join-Path $dist "PiliNara-GPUI.exe")
+          Copy-Item -Force "target\release\pili_app.exe" (Join-Path $dist "BiliPaw.exe")
           Copy-Item -Force "README.md" (Join-Path $dist "README.md")
 
-          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers @{ "User-Agent" = "PiliNara-CI" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/zhongfly/mpv-winbuild/releases/latest" -Headers @{ "User-Agent" = "BiliPaw-CI" }
           $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
           if (-not $asset) {
             $asset = $rel.assets | Where-Object { $_.name -match "mpv-dev-x86_64-.*\.7z$" } | Select-Object -First 1
@@ -67,20 +67,20 @@ jobs:
           }
           Copy-Item -Force $dll.FullName (Join-Path $dist "libmpv-2.dll")
 
-          $zipPath = Join-Path $PWD "PiliNara-GPUI_windows_x64_portable.zip"
+          $zipPath = Join-Path $PWD "BiliPaw_windows_x64_portable.zip"
           Compress-Archive -Path "$dist\*" -DestinationPath $zipPath -Force
           Get-Item $zipPath | Format-List Name, Length
 
       - name: Upload Windows Portable Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PiliNara-GPUI-windows-x64-portable
-          path: PiliNara-GPUI_windows_x64_portable.zip
+          name: BiliPaw-windows-x64-portable
+          path: BiliPaw_windows_x64_portable.zip
           retention-days: 30
 
       - name: Publish GitHub Release on version tag
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: PiliNara-GPUI_windows_x64_portable.zip
+          files: BiliPaw_windows_x64_portable.zip
           generate_release_notes: true

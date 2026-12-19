@@ -2,7 +2,7 @@
 name = "pili_app"
 version.workspace = true
 edition.workspace = true
-description = "PiliNara Windows Native Client — Miuix Design Language powered by Rust & GPUI"
+description = "BiliPaw Windows Native Client — Authentic Miuix Design Language powered by Rust & GPUI"
 
 [dependencies]
 gpui = "0.2.2"

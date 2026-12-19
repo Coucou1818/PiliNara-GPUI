@@ -32,6 +32,7 @@ use crate::state::m5_state::{
 use crate::theme::{MiuixTheme, NavLayout, PersistedSettings, ThemeAccent, ThemeMode, UpPanelPosition};
 
 const MAX_COVER_CACHE: usize = 200;
+const MAX_AVATAR_CACHE: usize = 400;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Route {
@@ -171,6 +172,8 @@ pub struct VideoCardItem {
     pub title: SharedString,
     pub up_name: SharedString,
     pub up_mid: u64,
+    pub views: u64,
+    pub pubdate: i64,
     pub views_text: SharedString,
     pub danmaku_text: SharedString,
     pub date_text: SharedString,
@@ -305,6 +308,7 @@ pub struct AppAnims {
     pub page_enter: FolmeSpring,
     pub inspector_tab_idx: FolmeSpring,
     pub inspector_width: FolmeSpring,
+    pub nav_rail_width: FolmeSpring,
     pub audio_popover: FolmeSpring,
     pub quality_popover: FolmeSpring,
     pub palette_modal: FolmeSpring,
@@ -347,6 +351,7 @@ impl AppAnims {
             page_enter: FolmeSpring::page_transition(),
             inspector_tab_idx: FolmeSpring::nav_pill(0.0),
             inspector_width: FolmeSpring::panel_slide(356.0),
+            nav_rail_width: FolmeSpring::panel_slide(if settings.nav_collapsed { 64.0 } else { 180.0 }),
             audio_popover: FolmeSpring::new(0.0, 0.76, 0.24),
             quality_popover: FolmeSpring::new(0.0, 0.76, 0.24),
             palette_modal: FolmeSpring::new(0.0, 0.80, 0.26),
@@ -380,6 +385,7 @@ impl AppAnims {
         active |= self.page_enter.step(dt);
         active |= self.inspector_tab_idx.step(dt);
         active |= self.inspector_width.step(dt);
+        active |= self.nav_rail_width.step(dt);
         active |= self.audio_popover.step(dt);
         active |= self.quality_popover.step(dt);
         active |= self.palette_modal.step(dt);
@@ -409,11 +415,14 @@ pub struct PiliApp {
     pub qr_poll_state: QrPollState,
     pub qr_generation: u64,
 
-    // Async image cache (BGRA RenderImage) + 180ms cover fade-in timestamps
+    // Async image cache (BGRA RenderImage) + dedicated anti-aliased circular avatar cache
     pub cover_cache: HashMap<String, Arc<RenderImage>>,
     pub cover_loaded_at: HashMap<String, Instant>,
     pub cover_order: VecDeque<String>,
     pub in_flight_images: HashSet<String>,
+    pub avatar_cache: HashMap<String, Arc<RenderImage>>,
+    pub avatar_order: VecDeque<String>,
+    pub in_flight_avatars: HashSet<String>,
 
     // Home / Popular / Search / Bangumi state
     pub feed_source: FeedSource,
@@ -531,6 +540,9 @@ pub struct PiliApp {
     pub auto_resume_history: bool,
     pub enable_webmask: bool,
     pub mini_player_mode: bool,
+    pub video_fullscreen: bool,
+    pub seek_bar_bounds: Arc<parking_lot::Mutex<(f32, f32)>>,
+    pub listen_bar_bounds: Arc<parking_lot::Mutex<(f32, f32)>>,
     pub last_player_mouse_move: Instant,
     pub controls_hovering: bool,
     pub player_osd: Option<PlayerOsd>,
@@ -749,6 +761,9 @@ impl PiliApp {
             cover_loaded_at: HashMap::new(),
             cover_order: VecDeque::new(),
             in_flight_images: HashSet::new(),
+            avatar_cache: HashMap::new(),
+            avatar_order: VecDeque::new(),
+            in_flight_avatars: HashSet::new(),
             feed_source: FeedSource::Recommend,
             feed_loading: true,
             feed_error: None,
@@ -848,6 +863,9 @@ impl PiliApp {
             auto_resume_history: saved.auto_resume_history,
             enable_webmask: saved.enable_webmask,
             mini_player_mode: false,
+            video_fullscreen: false,
+            seek_bar_bounds: Arc::new(parking_lot::Mutex::new((0.0, 0.0))),
+            listen_bar_bounds: Arc::new(parking_lot::Mutex::new((0.0, 0.0))),
             last_player_mouse_move: Instant::now(),
             controls_hovering: false,
             player_osd: None,
@@ -1118,8 +1136,11 @@ impl PiliApp {
                 let is_login = profile.is_login;
                 let _ = this.update(cx, |app, cx| {
                     app.user = profile;
-                    if is_login && !face_url.is_empty() {
-                        app.fetch_user_avatar(face_url, cx);
+                    if is_login {
+                        if !face_url.is_empty() {
+                            app.fetch_user_avatar(face_url, cx);
+                        }
+                        app.refresh_msg_unread(cx);
                     }
                     cx.notify();
                 });
@@ -1138,7 +1159,8 @@ impl PiliApp {
                 .spawn(async move { bili.fetch_image_bgra(&url, Some("@128w_128h_1c.webp")) })
                 .await;
             if let Ok((w, h, bgra)) = res {
-                if let Some(rgba) = RgbaImage::from_raw(w, h, bgra) {
+                let (cw, ch, masked) = mask_bgra_circle(w, h, &bgra);
+                if let Some(rgba) = RgbaImage::from_raw(cw, ch, masked) {
                     let img = Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(rgba), 1)));
                     let _ = this.update(cx, |app, cx| {
                         if let Some(old) = app.user_avatar.replace(img) {
@@ -1198,6 +1220,60 @@ impl PiliApp {
             });
         })
         .detach();
+    }
+
+    /// Downloads an avatar and bakes an anti-aliased circular alpha mask directly into BGRA8 pixels
+    /// so avatars are ALWAYS crisp circles in GPUI without square corners ever poking out.
+    pub fn ensure_avatar_loaded(&mut self, url: &str, cx: &mut Context<Self>) {
+        if url.is_empty()
+            || self.avatar_cache.contains_key(url)
+            || self.in_flight_avatars.contains(url)
+        {
+            return;
+        }
+        let key = url.to_string();
+        self.in_flight_avatars.insert(key.clone());
+        let bili = Arc::clone(&self.bili);
+        cx.spawn(async move |this: WeakEntity<PiliApp>, cx: &mut AsyncApp| {
+            let fetch_url = key.clone();
+            let res = cx
+                .background_executor()
+                .spawn(async move {
+                    let (w, h, bgra) =
+                        bili.fetch_image_bgra(&fetch_url, Some("@128w_128h_1c.webp"))?;
+                    Ok::<_, String>(mask_bgra_circle(w, h, &bgra))
+                })
+                .await;
+            let _ = this.update(cx, |app, cx| {
+                app.in_flight_avatars.remove(&key);
+                if let Ok((cw, ch, masked)) = res {
+                    if let Some(rgba) = RgbaImage::from_raw(cw, ch, masked) {
+                        let img =
+                            Arc::new(RenderImage::new(SmallVec::from_elem(Frame::new(rgba), 1)));
+                        if !app.avatar_cache.contains_key(&key) {
+                            app.avatar_order.push_back(key.clone());
+                        }
+                        app.avatar_cache.insert(key, img);
+                        while app.avatar_order.len() > MAX_AVATAR_CACHE {
+                            if let Some(evict_key) = app.avatar_order.pop_front() {
+                                if let Some(old) = app.avatar_cache.remove(&evict_key) {
+                                    app.pending_drop_frames.push(old);
+                                }
+                            }
+                        }
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn resolve_avatar(&self, url: &str) -> Option<Arc<RenderImage>> {
+        self.avatar_cache
+            .get(url)
+            .or_else(|| self.cover_cache.get(url))
+            .cloned()
     }
 
     pub fn resolve_cover(&self, card: &VideoCardItem) -> Arc<RenderImage> {
@@ -1304,7 +1380,7 @@ impl PiliApp {
                 .video_detail
                 .as_ref()
                 .map(|d| d.up_name.as_str())
-                .unwrap_or("PiliNara");
+                .unwrap_or("BiliPaw");
             crate::win_native::update_smtc(
                 self.enable_smtc,
                 title,
@@ -1313,7 +1389,7 @@ impl PiliApp {
                 self.mpv_snap.playing,
             );
             if self.mpv_snap.has_media && !title.is_empty() {
-                crate::win_native::update_tray_tooltip(&format!("PiliNara — {title}"));
+                crate::win_native::update_tray_tooltip(&format!("BiliPaw — {title}"));
             }
             if let Some(rem) = self.listen_sleep_remaining_secs.as_mut() {
                 if *rem <= 1 {
@@ -1456,6 +1532,10 @@ impl PiliApp {
 
     /// Cleanly stops active video/live audio & releases GPU frame immediately when leaving Player or Live!
     fn stop_media_on_route_exit(&mut self, next: Route) {
+        if next != Route::Player && next != Route::Live {
+            self.video_fullscreen = false;
+            crate::win_native::set_fullscreen_hint(false);
+        }
         if next != Route::Player {
             crate::win_native::sync_video_child_hwnd(false, 0, 0, 0, 0);
         }
@@ -1797,6 +1877,59 @@ impl PiliApp {
         cx.notify();
     }
 
+    pub fn toggle_video_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on_video = self.route == Route::Player
+            || (self.route == Route::Live && self.active_live.is_some());
+        if !on_video {
+            window.toggle_fullscreen();
+            return;
+        }
+        let next = !self.video_fullscreen;
+        self.video_fullscreen = next;
+        crate::win_native::set_fullscreen_hint(next);
+        if next {
+            if self.mini_player_mode {
+                self.mini_player_mode = false;
+                crate::win_native::set_mini_pip_window(false);
+            }
+            if !window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            self.show_osd("⛶ 已进入视频全屏（按 Esc / F / 双击退出）", None, cx);
+        } else {
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            self.show_osd("⤢ 已退出全屏", None, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn exit_video_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.video_fullscreen {
+            self.video_fullscreen = false;
+            crate::win_native::set_fullscreen_hint(false);
+            if window.is_fullscreen() {
+                window.toggle_fullscreen();
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn cycle_home_sort(&mut self, cx: &mut Context<Self>) {
+        self.sort_mode = match self.sort_mode {
+            "综合排序" => "最多播放",
+            "最多播放" => "最新发布",
+            _ => "综合排序",
+        };
+        match self.sort_mode {
+            "最多播放" => self.cards.sort_by(|a, b| b.views.cmp(&a.views)),
+            "最新发布" => self.cards.sort_by(|a, b| b.pubdate.cmp(&a.pubdate)),
+            _ => self.cards.sort_by_key(|c| c.id),
+        }
+        self.show_toast(format!("已按「{}」重新排列列表", self.sort_mode), cx);
+    }
+
     pub fn active_quality_label(&self) -> String {
         if let Some(pd) = &self.play_data {
             if let Some(s) = pd.videos.get(self.selected_stream_idx) {
@@ -1828,6 +1961,12 @@ impl PiliApp {
 
         // Global player hotkeys when NOT typing into a text input box!
         if target == InputTarget::None {
+            if self.route == Route::Live && self.active_live.is_some() {
+                if matches!(key, "f" | "F" | "enter") {
+                    self.toggle_video_fullscreen(window, cx);
+                    return;
+                }
+            }
             if self.route == Route::Player || self.route == Route::Listen {
                 if alt && key.eq_ignore_ascii_case("p") && self.route == Route::Player {
                     self.toggle_mini_player(cx);
@@ -1861,7 +2000,7 @@ impl PiliApp {
                     }
                     "enter" => {
                         if self.route == Route::Player {
-                            window.toggle_fullscreen();
+                            self.toggle_video_fullscreen(window, cx);
                             return;
                         }
                     }
@@ -1900,7 +2039,7 @@ impl PiliApp {
                         return;
                     }
                     "f" | "F" => {
-                        window.toggle_fullscreen();
+                        self.toggle_video_fullscreen(window, cx);
                         return;
                     }
                     "[" => {
@@ -2344,7 +2483,7 @@ fn default_download_dir() -> PathBuf {
     let home = std::env::var("USERPROFILE")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    home.join("Videos").join("PiliNara")
+    home.join("Videos").join("BiliPaw")
 }
 
 pub(super) fn sanitize_filename(name: &str) -> String {
@@ -2417,6 +2556,8 @@ pub(super) fn feed_video_to_card(idx: usize, v: FeedVideo) -> VideoCardItem {
         title: v.title.into(),
         up_name: v.up_name.into(),
         up_mid: v.up_mid,
+        views: v.views,
+        pubdate: v.pubdate,
         views_text: views_text.into(),
         danmaku_text: format_count(v.danmaku_count).into(),
         date_text: date_text.into(),
@@ -2454,6 +2595,8 @@ fn build_placeholder_cards() -> Vec<VideoCardItem> {
             title: "正在连接 B 站推荐流...".into(),
             up_name: "pili_bili".into(),
             up_mid: 0,
+            views: 0,
+            pubdate: 0,
             views_text: "加载中".into(),
             danmaku_text: "--".into(),
             date_text: "刚刚".into(),
@@ -2485,4 +2628,35 @@ fn build_fallback_density_curve() -> Vec<f32> {
         Some(v) if !v.is_empty() => v.into_iter().map(|x| x as f32).collect(),
         _ => vec![0.2, 0.35, 0.25, 0.55, 0.4, 0.3, 0.6, 0.35, 0.5, 0.2],
     }
+}
+
+/// Center-crops a BGRA8 image to a square and bakes a smooth 1.5px anti-aliased circular alpha mask.
+/// Guarantees razor-sharp circular avatars in GPUI with zero square corners poking out.
+pub(super) fn mask_bgra_circle(w: u32, h: u32, bgra: &[u8]) -> (u32, u32, Vec<u8>) {
+    let side = w.min(h);
+    if side == 0 || bgra.len() < (w as usize * h as usize * 4) {
+        return (w, h, bgra.to_vec());
+    }
+    let ox = (w - side) / 2;
+    let oy = (h - side) / 2;
+    let mut out = vec![0u8; (side * side * 4) as usize];
+    let center = (side as f32 - 1.0) * 0.5;
+    let radius = (side as f32) * 0.5 - 0.5;
+    for y in 0..side {
+        let dy = y as f32 - center;
+        for x in 0..side {
+            let dx = x as f32 - center;
+            let dist = (dx * dx + dy * dy).sqrt();
+            let src_idx = (((oy + y) * w + (ox + x)) * 4) as usize;
+            let dst_idx = ((y * side + x) * 4) as usize;
+            let cov = (radius + 0.75 - dist).clamp(0.0, 1.5) / 1.5;
+            if cov > 0.001 {
+                out[dst_idx] = bgra[src_idx];
+                out[dst_idx + 1] = bgra[src_idx + 1];
+                out[dst_idx + 2] = bgra[src_idx + 2];
+                out[dst_idx + 3] = ((bgra[src_idx + 3] as f32) * cov).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    (side, side, out)
 }

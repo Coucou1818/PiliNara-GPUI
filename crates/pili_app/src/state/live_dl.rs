@@ -92,7 +92,7 @@ impl PiliApp {
                         app.live_loading = false;
                         app.active_live_stream_idx = 0;
                         app.active_live = Some(info);
-                        app.ensure_image_loaded(&face, Some("@128w_128h_1c.webp"), cx);
+                        app.ensure_avatar_loaded(&face, cx);
                         if let Some(url) = first_url {
                             app.mpv.open_stream(url, Some(title), 0.0, None);
                         } else {

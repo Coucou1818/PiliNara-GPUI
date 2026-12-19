@@ -89,6 +89,7 @@ pub fn render_content_top_bar(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                             Some(av) => img(av)
                                 .w_full()
                                 .h_full()
+                                .rounded_full()
                                 .object_fit(ObjectFit::Cover)
                                 .into_any_element(),
                             None => div()

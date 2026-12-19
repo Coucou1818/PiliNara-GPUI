@@ -520,7 +520,7 @@ impl PiliApp {
                 let face = prof.face.clone();
                 let _ = this.update(cx, |app, cx| {
                     app.up_space_profile = Some(prof);
-                    app.ensure_image_loaded(&face, Some("@160w_160h_1c.webp"), cx);
+                    app.ensure_avatar_loaded(&face, cx);
                     cx.notify();
                 });
             }
@@ -661,16 +661,22 @@ impl PiliApp {
                 match res {
                     Ok((items, next_offset)) => {
                         app.dynamic_offset = next_offset;
+                        let mut avatar_urls = Vec::new();
                         let mut img_urls = Vec::new();
                         for it in &items {
                             if !it.author_face.is_empty() {
-                                img_urls.push((it.author_face.clone(), Some("@128w_128h_1c.webp")));
+                                avatar_urls.push(it.author_face.clone());
                             }
+                            let pic_suf = if it.images.len() <= 1 {
+                                Some("@800w_500h_1c.webp")
+                            } else {
+                                Some("@540w_360h_1c.webp")
+                            };
                             for p in it.images.iter().take(4) {
-                                img_urls.push((p.clone(), Some("@480w_320h_1c.webp")));
+                                img_urls.push((p.clone(), pic_suf));
                             }
                             if let Some(v) = &it.video {
-                                img_urls.push((v.cover_url.clone(), Some("@672w_420h_1c.webp")));
+                                img_urls.push((v.cover_url.clone(), Some("@800w_500h_1c.webp")));
                             }
                             if let Some(v) = &it.orig_video {
                                 img_urls.push((v.cover_url.clone(), Some("@672w_420h_1c.webp")));
@@ -680,6 +686,9 @@ impl PiliApp {
                             app.dynamic_rich_items.extend(items);
                         } else {
                             app.dynamic_rich_items = items;
+                        }
+                        for u in avatar_urls {
+                            app.ensure_avatar_loaded(&u, cx);
                         }
                         for (u, suf) in img_urls {
                             app.ensure_image_loaded(&u, suf, cx);

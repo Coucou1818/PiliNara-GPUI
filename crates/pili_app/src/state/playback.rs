@@ -324,6 +324,9 @@ impl PiliApp {
         self.videoshot_sprites.clear();
         self.videoshot_preview_img = None;
         self.webmask_timeline = crate::danmaku::WebMaskTimeline::default();
+        self.ai_summary = None;
+        self.ai_summary_error = None;
+        self.subtitle_tracks.clear();
         self.last_player_mouse_move = std::time::Instant::now();
         self.anims.controls_alpha.set_target(1.0);
         self.navigate(Route::Player, cx);
@@ -402,7 +405,7 @@ impl PiliApp {
                             });
                         }
                         app.video_detail = Some(detail);
-                        app.ensure_image_loaded(&up_face, Some("@128w_128h_1c.webp"), cx);
+                        app.ensure_avatar_loaded(&up_face, cx);
                         app.ensure_image_loaded(&cover_url, Some("@960w_540h_1c.webp"), cx);
                         // Only kick off PlayURL if fast path didn't already start with matching cid!
                         if !playurl_started || known_cid != cid {

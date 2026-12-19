@@ -50,18 +50,14 @@ pub fn render_up_space_page(
                         .items_center()
                         .gap(px(14.0))
                         .child({
-                            let avatar = prof.and_then(|p| app.cover_cache.get(&p.face).cloned());
+                            let avatar = prof.and_then(|p| app.resolve_avatar(&p.face));
                             div()
                                 .w(px(64.0))
                                 .h(px(64.0))
                                 .flex_shrink_0()
                                 .rounded_full()
                                 .overflow_hidden()
-                                .bg(linear_gradient(
-                                    135.0,
-                                    linear_color_stop(t.accent_blue, 0.0),
-                                    linear_color_stop(t.accent_cyan, 1.0),
-                                ))
+                                .bg(t.accent_blue)
                                 .border_2()
                                 .border_color(t.accent_blue)
                                 .flex()
@@ -71,6 +67,7 @@ pub fn render_up_space_page(
                                     Some(av) => img(av)
                                         .w_full()
                                         .h_full()
+                                        .rounded_full()
                                         .object_fit(ObjectFit::Cover)
                                         .into_any_element(),
                                     None => div()

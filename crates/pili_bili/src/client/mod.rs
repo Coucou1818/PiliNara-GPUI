@@ -850,35 +850,55 @@ impl BiliClient {
     }
 
     /// Downloads a Bilibili cover or avatar image and decodes straight to BGRA8 pixels for GPUI RenderImage.
+    /// Automatically falls back to the raw unsuffixed URL if CDN thumbnail resize fails (fixes missing UP avatars!).
     pub fn fetch_image_bgra(&self, url: &str, suffix: Option<&str>) -> Result<(u32, u32, Vec<u8>), String> {
-        let mut full = normalize_https(url);
-        if full.is_empty() {
+        let raw = normalize_https(url);
+        if raw.is_empty() {
             return Err("empty image url".into());
         }
+        let mut candidates = Vec::with_capacity(2);
         if let Some(suf) = suffix {
-            if !full.contains('@') && (full.contains("hdslb.com") || full.contains("bilibili.com")) {
-                full.push_str(suf);
+            let lower = raw.to_ascii_lowercase();
+            let can_suffix = !raw.contains('@')
+                && !raw.contains('?')
+                && !lower.ends_with(".gif")
+                && !lower.contains("noface")
+                && (lower.contains("hdslb.com") || lower.contains("bilibili.com"));
+            if can_suffix {
+                candidates.push(format!("{raw}{suf}"));
             }
         }
+        candidates.push(raw);
+
         self.rt.block_on(async {
             let mut last_err = String::new();
-            for _ in 0..2 {
-                match self.http.get(&full).send().await {
-                    Ok(resp) => match resp.bytes().await {
-                        Ok(bytes) => {
-                            let img = image::load_from_memory(&bytes)
-                                .map_err(|e| format!("decode image failed: {e}"))?
-                                .into_rgba8();
-                            let (w, h) = img.dimensions();
-                            let mut bgra = img.into_raw();
-                            for px in bgra.chunks_exact_mut(4) {
-                                px.swap(0, 2);
-                            }
-                            return Ok((w, h, bgra));
+            for candidate in &candidates {
+                for _ in 0..2 {
+                    match self.http.get(candidate).send().await {
+                        Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                            Ok(bytes) => match image::load_from_memory(&bytes) {
+                                Ok(dyn_img) => {
+                                    let img = dyn_img.into_rgba8();
+                                    let (w, h) = img.dimensions();
+                                    let mut bgra = img.into_raw();
+                                    for px in bgra.chunks_exact_mut(4) {
+                                        px.swap(0, 2);
+                                    }
+                                    return Ok((w, h, bgra));
+                                }
+                                Err(e) => {
+                                    last_err = format!("decode image failed: {e}");
+                                    break; // Try next candidate (e.g. unsuffixed raw URL)
+                                }
+                            },
+                            Err(e) => last_err = e.to_string(),
+                        },
+                        Ok(resp) => {
+                            last_err = format!("HTTP {}", resp.status().as_u16());
+                            break; // Immediately fall back to raw URL on 404/403
                         }
                         Err(e) => last_err = e.to_string(),
-                    },
-                    Err(e) => last_err = e.to_string(),
+                    }
                 }
             }
             Err(last_err)
@@ -887,10 +907,29 @@ impl BiliClient {
 }
 
 fn session_file_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let portable_data = dir.join("data");
+            if portable_data.is_dir() || dir.join(".portable").exists() {
+                let _ = std::fs::create_dir_all(&portable_data);
+                return portable_data.join("session.json");
+            }
+        }
+    }
     let base = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    base.join("PiliNara-GPUI").join("session.json")
+    let new_path = base.join("BiliPaw").join("session.json");
+    if !new_path.exists() {
+        let legacy = base.join("PiliNara-GPUI").join("session.json");
+        if legacy.exists() {
+            if let Some(parent) = new_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let _ = std::fs::copy(&legacy, &new_path);
+        }
+    }
+    new_path
 }
 
 fn load_persisted_cookies(path: &PathBuf) -> HashMap<String, String> {
@@ -903,10 +942,16 @@ fn load_persisted_cookies(path: &PathBuf) -> HashMap<String, String> {
 
 pub(super) fn normalize_https(url: &str) -> String {
     let s = url.trim();
-    if s.starts_with("//") {
+    if s.is_empty() {
+        String::new()
+    } else if s.starts_with("https://") {
+        s.to_string()
+    } else if s.starts_with("//") {
         format!("https:{s}")
     } else if let Some(rest) = s.strip_prefix("http://") {
         format!("https://{rest}")
+    } else if s.contains('.') && !s.starts_with('/') {
+        format!("https://{s}")
     } else {
         s.to_string()
     }

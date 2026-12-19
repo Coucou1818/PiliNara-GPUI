@@ -69,7 +69,7 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                 None
             }
         })
-        .unwrap_or_else(|| "PiliNara 4K 剧场".into());
+        .unwrap_or_else(|| "BiliPaw 4K 剧场".into());
 
     let curve_data = app.density_curve.clone();
     let cyan_stroke = t.accent_cyan;
@@ -141,7 +141,8 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
             Vec::new()
         };
 
-    let inspector_w = if app.mini_player_mode {
+    let is_vfull = app.video_fullscreen;
+    let inspector_w = if app.mini_player_mode || is_vfull {
         0.0
     } else {
         app.anims.inspector_width.value.clamp(0.0, 356.0)
@@ -173,15 +174,33 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
         (r, format_time(hover_sec), sb_tag, thumb)
     });
 
+    let seek_bounds = app.seek_bar_bounds.clone();
+
     div()
         .flex_1()
         .min_w_0()
         .h_full()
-        .px(if app.mini_player_mode { px(8.0) } else { px(16.0) })
-        .pb(if app.mini_player_mode { px(8.0) } else { px(14.0) })
-        .pt(px(4.0))
+        .px(if is_vfull {
+            px(0.0)
+        } else if app.mini_player_mode {
+            px(8.0)
+        } else {
+            px(16.0)
+        })
+        .pb(if is_vfull {
+            px(0.0)
+        } else if app.mini_player_mode {
+            px(8.0)
+        } else {
+            px(14.0)
+        })
+        .pt(if is_vfull { px(0.0) } else { px(4.0) })
         .flex()
-        .gap(if inspector_w > 4.0 { px(14.0) } else { px(0.0) })
+        .gap(if inspector_w > 4.0 && !is_vfull {
+            px(14.0)
+        } else {
+            px(0.0)
+        })
         // ====================================================================
         // LEFT MAIN THEATER STAGE
         // ====================================================================
@@ -192,11 +211,10 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .rounded(px(20.0))
+                .rounded(if is_vfull { px(0.0) } else { px(16.0) })
                 .overflow_hidden()
-                .bg(rgb(0x05070B))
-                .border_1()
-                .border_color(t.border_subtle)
+                .bg(rgb(0x000000))
+                .when(!is_vfull, |d| d.border_1().border_color(t.border_subtle))
                 .on_mouse_move(cx.listener(|this, _, _, cx| {
                     this.notify_player_mouse_move(cx);
                 }))
@@ -213,7 +231,7 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                             return;
                         }
                         if ev.click_count >= 2 {
-                            window.toggle_fullscreen();
+                            this.toggle_video_fullscreen(window, cx);
                         }
                     }),
                 )
@@ -247,8 +265,12 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                     let y: f32 = bounds.origin.y.into();
                                     let w: f32 = bounds.size.width.into();
                                     let h: f32 = bounds.size.height.into();
-                                    // Reserve bottom 68px strip for GPUI floating transport bar (zero airspace overlap!)
-                                    let bottom_reserve = (68.0 * scale) as i32;
+                                    // Reserve bottom 68px strip only when floating controls are visible
+                                    let bottom_reserve = if is_vfull && ctrl_alpha <= 0.03 {
+                                        0
+                                    } else {
+                                        (68.0 * scale) as i32
+                                    };
                                     crate::win_native::sync_video_child_hwnd(
                                         true,
                                         (x * scale) as i32,
@@ -321,14 +343,22 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                     .text_size(px(12.0))
                                     .text_color(rgb(0xFFFFFF))
                                     .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.mini_player_mode {
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.video_fullscreen {
+                                            this.exit_video_fullscreen(window, cx);
+                                        } else if this.mini_player_mode {
                                             this.toggle_mini_player(cx);
                                         } else {
                                             this.go_back(cx);
                                         }
                                     }))
-                                    .child(if app.mini_player_mode { "⤢ 还原" } else { "←" }),
+                                    .child(if is_vfull {
+                                        "⤢ 退出全屏"
+                                    } else if app.mini_player_mode {
+                                        "⤢ 还原"
+                                    } else {
+                                        "←"
+                                    }),
                             )
                             .child(
                                 div()
@@ -590,12 +620,13 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                         ),
                                 )
                             })
-                            // Glowing cyan-blue Rust danmaku density curve directly above bar
+                            // Glowing cyan-blue Rust danmaku density curve flush above bar
                             .child(
                                 div()
                                     .w_full()
-                                    .h(px(30.0))
+                                    .h(px(26.0))
                                     .px(px(16.0))
+                                    .mb(px(-2.0))
                                     .child(
                                         canvas(
                                             move |_, _, _| {},
@@ -618,64 +649,64 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                     .w_full()
                                     .px(px(16.0))
                                     .py(px(10.0))
-                                    .rounded(px(18.0))
-                                    .bg(rgba(0x141822D9))
+                                    .rounded(px(16.0))
+                                    .bg(rgba(0x141414E0))
                                     .border_1()
-                                    .border_color(rgba(0xFFFFFF24))
+                                    .border_color(rgba(0xFFFFFF22))
                                     .shadow_lg()
                                     .flex()
                                     .flex_col()
                                     .gap(px(8.0))
-                                    // Interactive Progress Bar with SponsorBlock Colored Markers + Hover Preview!
+                                    // Interactive Progress Bar with exact layout bounds + SponsorBlock + Hover Preview
                                     .child(
                                         div()
                                             .id("player-seek-bar")
                                             .relative()
                                             .w_full()
-                                            .h(px(14.0))
+                                            .h(px(16.0))
                                             .flex()
                                             .items_center()
                                             .cursor_pointer()
+                                            .child(
+                                                div().absolute().inset_0().child(
+                                                    canvas(
+                                                        |_, _, _| {},
+                                                        move |bounds, _, _, _| {
+                                                            let bx: f32 = bounds.origin.x.into();
+                                                            let bw: f32 =
+                                                                bounds.size.width.into();
+                                                            if bw > 10.0 {
+                                                                *seek_bounds.lock() = (bx, bw);
+                                                            }
+                                                        },
+                                                    )
+                                                    .size_full(),
+                                                ),
+                                            )
                                             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                                                 if !hovered {
                                                     this.update_seek_hover(None, cx);
                                                 }
                                             }))
                                             .on_mouse_move(cx.listener(
-                                                |this, ev: &MouseMoveEvent, window, cx| {
-                                                    let win_w: f32 =
-                                                        window.viewport_size().width.into();
-                                                    let (left_off, stage_w) =
-                                                        if this.mini_player_mode {
-                                                            (36.0, (win_w - 72.0).max(220.0))
-                                                        } else if this.theater_mode {
-                                                            (118.0, (win_w - 156.0).max(300.0))
-                                                        } else {
-                                                            (118.0, (win_w - 524.0).max(300.0))
-                                                        };
+                                                |this, ev: &MouseMoveEvent, _, cx| {
+                                                    let (bar_x, bar_w) =
+                                                        *this.seek_bar_bounds.lock();
                                                     let x: f32 = ev.position.x.into();
-                                                    let ratio =
-                                                        ((x - left_off) / stage_w).clamp(0.0, 1.0);
+                                                    let ratio = ((x - bar_x) / bar_w.max(1.0))
+                                                        .clamp(0.0, 1.0);
                                                     this.update_seek_hover(Some(ratio), cx);
                                                 },
                                             ))
                                             .on_mouse_down(
                                                 MouseButton::Left,
                                                 cx.listener(
-                                                    |this, ev: &MouseDownEvent, window, cx| {
+                                                    |this, ev: &MouseDownEvent, _, cx| {
                                                         cx.stop_propagation();
-                                                        let win_w: f32 =
-                                                            window.viewport_size().width.into();
-                                                        let (left_off, stage_w) =
-                                                            if this.mini_player_mode {
-                                                                (36.0, (win_w - 72.0).max(220.0))
-                                                            } else if this.theater_mode {
-                                                                (118.0, (win_w - 156.0).max(300.0))
-                                                            } else {
-                                                                (118.0, (win_w - 524.0).max(300.0))
-                                                            };
+                                                        let (bar_x, bar_w) =
+                                                            *this.seek_bar_bounds.lock();
                                                         let x: f32 = ev.position.x.into();
-                                                        let ratio = ((x - left_off) / stage_w)
+                                                        let ratio = ((x - bar_x) / bar_w.max(1.0))
                                                             .clamp(0.0, 1.0);
                                                         this.seek_ratio(ratio as f64, cx);
                                                     },
@@ -1002,13 +1033,18 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                                                 }),
                                                         )
                                                     })
-                                                    // Fullscreen toggle
+                                                    // True Video Fullscreen toggle
                                                     .child(
                                                         div()
                                                             .id("btn-fullscreen")
                                                             .w(px(28.0))
                                                             .h(px(28.0))
                                                             .rounded(px(8.0))
+                                                            .bg(if is_vfull {
+                                                                t.accent_blue
+                                                            } else {
+                                                                Hsla::transparent_black()
+                                                            })
                                                             .hover(|s| s.bg(rgba(0xFFFFFF1C)))
                                                             .flex()
                                                             .items_center()
@@ -1016,10 +1052,14 @@ pub fn render_player_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl Into
                                                             .text_size(px(13.0))
                                                             .text_color(rgb(0xFFFFFF))
                                                             .cursor_pointer()
-                                                            .on_click(|_, window, _| {
-                                                                window.toggle_fullscreen();
-                                                            })
-                                                            .child("⛶"),
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.toggle_video_fullscreen(
+                                                                        window, cx,
+                                                                    );
+                                                                },
+                                                            ))
+                                                            .child(if is_vfull { "⤢" } else { "⛶" }),
                                                     ),
                                             ),
                                     ),

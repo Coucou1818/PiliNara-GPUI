@@ -177,7 +177,7 @@ fn crc32_ieee(bytes: &[u8]) -> u32 {
     !crc
 }
 
-/// Uploads the ZIP backup bundle to a WebDAV endpoint (`PUT <url>/pilinara-backup.zip`).
+/// Uploads the ZIP backup bundle to a WebDAV endpoint (`PUT <url>/bilipaw-backup.zip`).
 pub fn webdav_upload(bili: &pili_bili::BiliClient, url: &str, user: &str, pass: &str) -> Result<String, String> {
     let base = url.trim().trim_end_matches('/');
     if !base.starts_with("http://") && !base.starts_with("https://") {
@@ -186,7 +186,7 @@ pub fn webdav_upload(bili: &pili_bili::BiliClient, url: &str, user: &str, pass: 
     let target = if base.ends_with(".zip") {
         base.to_string()
     } else {
-        format!("{base}/pilinara-backup.zip")
+        format!("{base}/bilipaw-backup.zip")
     };
     let tmp = storage_dir().join("webdav_upload_tmp.zip");
     let count = export_zip_backup(&tmp)?;
@@ -205,9 +205,17 @@ pub fn webdav_download(bili: &pili_bili::BiliClient, url: &str, user: &str, pass
     let target = if base.ends_with(".zip") {
         base.to_string()
     } else {
-        format!("{base}/pilinara-backup.zip")
+        format!("{base}/bilipaw-backup.zip")
     };
-    let bytes = bili.webdav_get(&target, user, pass)?;
+    let bytes = match bili.webdav_get(&target, user, pass) {
+        Ok(b) => b,
+        Err(e) if !base.ends_with(".zip") => {
+            // Backward compatibility with legacy backup filename
+            bili.webdav_get(&format!("{base}/pilinara-backup.zip"), user, pass)
+                .map_err(|_| e)?
+        }
+        Err(e) => return Err(e),
+    };
     let tmp = storage_dir().join("webdav_download_tmp.zip");
     std::fs::write(&tmp, &bytes).map_err(|e| e.to_string())?;
     let res = import_zip_backup(&tmp);

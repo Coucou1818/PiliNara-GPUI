@@ -37,24 +37,24 @@ fn is_route_active(current: Route, item: Route) -> bool {
 fn render_side_rail(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
     let t = &app.theme;
     let current = app.route;
-    let collapsed = app.nav_collapsed;
-    let width = if collapsed { 64.0 } else { 184.0 };
+    let anim_w = app.anims.nav_rail_width.value.clamp(64.0, 180.0);
+    let collapsed = anim_w < 112.0;
     let is_right = app.nav_layout == NavLayout::Right;
 
     div()
-        .w(px(width))
+        .w(px(anim_w))
         .flex_shrink_0()
         .h_full()
+        .overflow_hidden()
         .when(!is_right, |d| d.ml(px(12.0)))
         .when(is_right, |d| d.mr(px(12.0)))
         .mb(px(12.0))
-        .py(px(14.0))
-        .px(px(if collapsed { 8.0 } else { 12.0 }))
-        .rounded(px(22.0))
+        .py(px(12.0))
+        .px(px(if collapsed { 8.0 } else { 10.0 }))
+        .rounded(px(18.0))
         .bg(t.bg_surface)
         .border_1()
         .border_color(t.border_subtle)
-        .shadow_sm()
         .flex()
         .flex_col()
         .justify_between()
@@ -301,6 +301,11 @@ fn render_bottom_dock(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElem
                     } else {
                         t.text_secondary
                     };
+                    let unread = if route == Route::Messages {
+                        app.unread_msg_count
+                    } else {
+                        0
+                    };
                     div()
                         .id(SharedString::from(format!("dock-{label}")))
                         .h(px(38.0))
@@ -311,7 +316,7 @@ fn render_bottom_dock(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElem
                             if active {
                                 s.bg(bg)
                             } else {
-                                s.bg(t.bg_card_hover.opacity(0.75))
+                                s.bg(t.bg_card_hover)
                             }
                         })
                         .flex()
@@ -319,6 +324,9 @@ fn render_bottom_dock(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElem
                         .gap(px(6.0))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            if route == Route::Library {
+                                this.library_tab = LibraryTab::History;
+                            }
                             this.navigate(route, cx);
                         }))
                         .child(div().text_size(px(14.5)).text_color(fg).child(icon))
@@ -333,6 +341,24 @@ fn render_bottom_dock(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElem
                                 .text_color(fg)
                                 .child(label),
                         )
+                        .when(unread > 0, |d| {
+                            d.child(
+                                div()
+                                    .px(px(5.0))
+                                    .py(px(1.0))
+                                    .rounded_full()
+                                    .bg(t.accent_pink)
+                                    .font_family(t.font_mono)
+                                    .text_size(px(9.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(0xFFFFFF))
+                                    .child(if unread > 99 {
+                                        "99+".into()
+                                    } else {
+                                        format!("{unread}")
+                                    }),
+                            )
+                        })
                 }))
                 .child(div().w(px(1.0)).h(px(24.0)).mx(px(4.0)).bg(t.border_subtle))
                 .child(
