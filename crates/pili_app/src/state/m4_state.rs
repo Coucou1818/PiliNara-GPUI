@@ -65,10 +65,11 @@ impl PiliApp {
 
     pub fn toggle_mini_player(&mut self, cx: &mut Context<Self>) {
         self.mini_player_mode = !self.mini_player_mode;
+        crate::win_native::set_mini_pip_window(self.mini_player_mode);
         if self.mini_player_mode {
             self.theater_mode = true;
             self.anims.inspector_width.set_target(0.0);
-            self.show_toast("已进入迷你小窗模式（按 Alt+P 或点击右上角按钮还原）", cx);
+            self.show_toast("已进入置顶迷你画中画模式（按 Alt+P 或点击还原）", cx);
         } else {
             self.theater_mode = false;
             self.anims.inspector_width.set_target(356.0);
