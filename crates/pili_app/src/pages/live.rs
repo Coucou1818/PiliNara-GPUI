@@ -214,8 +214,9 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
         .video_frame_img
         .clone()
         .unwrap_or_else(|| app.stage_backdrop.clone());
-    let anchor_avatar = app.cover_cache.get(&live.face).cloned();
+    let anchor_avatar = app.resolve_avatar(&live.face);
     let playing = app.effective_playing();
+    let is_vfull = app.video_fullscreen;
 
     // Active floating live danmaku arrived within the last 7.5 seconds
     let floating_live_dm: Vec<(f32, f32, u32, SharedString)> = if app.show_danmaku {
@@ -242,11 +243,11 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
         .flex_1()
         .min_w_0()
         .h_full()
-        .px(px(16.0))
-        .pb(px(14.0))
-        .pt(px(4.0))
+        .px(if is_vfull { px(0.0) } else { px(16.0) })
+        .pb(if is_vfull { px(0.0) } else { px(14.0) })
+        .pt(if is_vfull { px(0.0) } else { px(4.0) })
         .flex()
-        .gap(px(14.0))
+        .gap(if is_vfull { px(0.0) } else { px(14.0) })
         // LEFT: Live Video Stage + Floating Live Danmaku + Glass Control Bar
         .child(
             div()
@@ -255,18 +256,21 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .rounded(px(20.0))
+                .rounded(if is_vfull { px(0.0) } else { px(16.0) })
                 .overflow_hidden()
-                .bg(rgb(0x05070B))
-                .border_1()
-                .border_color(t.border_subtle)
+                .bg(rgb(0x000000))
+                .when(!is_vfull, |d| d.border_1().border_color(t.border_subtle))
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                         if this.show_audio_popover {
                             this.show_audio_popover = false;
                             this.anims.audio_popover.set_target(0.0);
                             cx.notify();
+                            return;
+                        }
+                        if ev.click_count >= 2 {
+                            this.toggle_video_fullscreen(window, cx);
                         }
                     }),
                 )
@@ -312,11 +316,19 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                         .cursor_pointer()
                         .text_size(px(12.0))
                         .text_color(rgb(0xFFFFFF))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.close_active_live(true);
-                            cx.notify();
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if this.video_fullscreen {
+                                this.exit_video_fullscreen(window, cx);
+                            } else {
+                                this.close_active_live(true);
+                                cx.notify();
+                            }
                         }))
-                        .child("← 返回直播广场"),
+                        .child(if is_vfull {
+                            "⤢ 退出全屏"
+                        } else {
+                            "← 返回直播广场"
+                        }),
                 )
                 // Top-right Live Rust Engine Telemetry Pill
                 .child(
@@ -502,6 +514,11 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                                         .w(px(28.0))
                                         .h(px(28.0))
                                         .rounded(px(8.0))
+                                        .bg(if is_vfull {
+                                            t.accent_blue
+                                        } else {
+                                            Hsla::transparent_black()
+                                        })
                                         .hover(|s| s.bg(rgba(0xFFFFFF1C)))
                                         .flex()
                                         .items_center()
@@ -509,19 +526,22 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                                         .text_size(px(13.0))
                                         .text_color(rgb(0xFFFFFF))
                                         .cursor_pointer()
-                                        .on_click(|_, window, _| window.toggle_fullscreen())
-                                        .child("⛶"),
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.toggle_video_fullscreen(window, cx);
+                                        }))
+                                        .child(if is_vfull { "⤢" } else { "⛶" }),
                                 ),
                         ),
                 ),
         )
-        // RIGHT: Anchor Card + High-Concurrency Rust Live Chat Feed (flex_shrink_0 prevents clipping!)
-        .child(
+        // RIGHT: Anchor Card + High-Concurrency Rust Live Chat Feed (hidden in true video fullscreen!)
+        .when(!is_vfull, |outer| {
+            outer.child(
             div()
                 .w(px(356.0))
                 .flex_shrink_0()
                 .h_full()
-                .rounded(px(20.0))
+                .rounded(px(16.0))
                 .bg(t.bg_surface)
                 .border_1()
                 .border_color(t.border_subtle)
@@ -550,6 +570,7 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                                     Some(av) => img(av)
                                         .w_full()
                                         .h_full()
+                                        .rounded_full()
                                         .object_fit(ObjectFit::Cover)
                                         .into_any_element(),
                                     None => div()
@@ -693,5 +714,6 @@ fn render_live_room_cockpit(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl In
                                 )
                         })),
                 ),
-        )
+            )
+        })
 }
