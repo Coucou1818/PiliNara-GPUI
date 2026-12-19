@@ -354,11 +354,27 @@ impl PiliApp {
         .detach();
     }
 
-    fn apply_feed_videos(&mut self, videos: Vec<FeedVideo>, cx: &mut Context<Self>) {
-        let filtered: Vec<FeedVideo> = videos
-            .into_iter()
-            .filter(|v| !self.blocked_ups.iter().any(|b| b == &v.up_name))
-            .collect();
+    pub(super) fn apply_feed_videos(&mut self, videos: Vec<FeedVideo>, cx: &mut Context<Self>) {
+        let mut filtered = Vec::with_capacity(videos.len());
+        let mut hits: Vec<(&'static str, String, String)> = Vec::new();
+        for v in videos {
+            if self.blocked_ups.iter().any(|b| b == &v.up_name) {
+                hits.push(("UP屏蔽", v.title.clone(), format!("UP：{}", v.up_name)));
+                continue;
+            }
+            if let Some(tag) = self
+                .blocked_tags
+                .iter()
+                .find(|kw| !kw.is_empty() && v.title.contains(kw.as_str()))
+            {
+                hits.push(("关键词屏蔽", v.title.clone(), format!("命中：{tag}")));
+                continue;
+            }
+            filtered.push(v);
+        }
+        for (kind, target, reason) in hits {
+            self.record_filter_hit(kind, &target, &reason);
+        }
         let urls: Vec<String> = filtered.iter().map(|v| v.cover_url.clone()).collect();
         self.cards = filtered
             .into_iter()
