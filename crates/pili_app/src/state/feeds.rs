@@ -104,13 +104,12 @@ impl PiliApp {
                     let _ = this.update(cx, |app, cx| {
                         let avatar_urls: Vec<String> = ups
                             .iter()
-                            .take(40)
                             .map(|u| u.face.clone())
                             .filter(|u| !u.is_empty())
                             .collect();
                         app.dynamic_ups = ups;
                         for u in avatar_urls {
-                            app.ensure_image_loaded(&u, Some("@128w_128h_1c.webp"), cx);
+                            app.ensure_avatar_loaded(&u, cx);
                         }
                         cx.notify();
                     });

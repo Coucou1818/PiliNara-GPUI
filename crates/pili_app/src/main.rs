@@ -87,13 +87,14 @@ impl Render for PiliApp {
                     this.open_command_palette(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &CloseOverlay, _, cx| {
+            .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| {
                 if this.show_command_palette
                     || this.show_audio_popover
                     || this.show_quality_menu
                     || this.show_login_modal
                     || this.context_menu.is_some()
                     || this.lightbox_url.is_some()
+                    || this.ocr_result_text.is_some()
                     || this.active_bangumi_modal.is_some()
                     || this.input_target != InputTarget::None
                 {
@@ -113,31 +114,44 @@ impl Render for PiliApp {
                     this.ocr_result_text = None;
                     this.active_bangumi_modal = None;
                     this.close_login_modal(cx);
+                } else if this.video_fullscreen {
+                    this.exit_video_fullscreen(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &TogglePlayPause, _, cx| {
                 if !this.is_text_input_active()
                     && !this.show_login_modal
                     && (this.route == Route::Player
+                        || this.route == Route::Listen
                         || (this.route == Route::Live && this.active_live.is_some()))
                 {
                     this.toggle_play_pause(cx);
                 }
             }))
-            .on_action(|_: &ToggleFullscreen, window, _| {
-                window.toggle_fullscreen();
-            })
-            // 1. Frameless 48px Miuix Top Titlebar (auto-hidden in Mini-Player mode!)
-            .when(!(self.route == Route::Player && self.mini_player_mode), |d| {
-                d.child(render_titlebar(self, cx))
-            })
+            .on_action(cx.listener(|this, _: &ToggleFullscreen, window, cx| {
+                this.toggle_video_fullscreen(window, cx);
+            }))
+            // 1. Frameless 38px Miuix Top Titlebar (auto-hidden in Video Fullscreen & Mini-Player!)
+            .when(
+                !((self.route == Route::Player && (self.mini_player_mode || self.video_fullscreen))
+                    || (self.route == Route::Live && self.active_live.is_some() && self.video_fullscreen)),
+                |d| d.child(render_titlebar(self, cx)),
+            )
             // 2. Main Body: Adaptive Left / Right / Bottom Nav + Content Top Bar + Route Page
             .child({
-                let is_mini = self.route == Route::Player && self.mini_player_mode;
-                let show_top_bar = !is_mini
+                let is_immersive = (self.route == Route::Player
+                    && (self.mini_player_mode || self.video_fullscreen))
+                    || (self.route == Route::Live
+                        && self.active_live.is_some()
+                        && self.video_fullscreen);
+                let show_top_bar = !is_immersive
                     && !matches!(self.route, Route::Player | Route::Settings | Route::UpSpace);
                 let p = self.anims.page_enter.value.clamp(0.0, 1.0);
-                let slide_y = ((1.0 - p) * 14.0).max(0.0);
+                let slide_y = if is_immersive {
+                    0.0
+                } else {
+                    ((1.0 - p) * 12.0).max(0.0)
+                };
                 let content_col = div()
                     .flex_1()
                     .min_w_0()
@@ -154,7 +168,7 @@ impl Render for PiliApp {
                             .overflow_hidden()
                             .flex()
                             .pt(px(slide_y))
-                            .opacity(0.35 + p * 0.65)
+                            .opacity(if is_immersive { 1.0 } else { 0.40 + p * 0.60 })
                             .child(match self.route {
                                 Route::Dynamic => {
                                     render_dynamic_page(self, window, cx).into_any_element()
@@ -191,7 +205,7 @@ impl Render for PiliApp {
                         .flex()
                         .flex_col()
                         .child(content_col)
-                        .when(!is_mini, |d| d.child(render_nav_rail(self, cx)))
+                        .when(!is_immersive, |d| d.child(render_nav_rail(self, cx)))
                         .into_any_element(),
                     NavLayout::Right => div()
                         .flex_1()
@@ -199,14 +213,14 @@ impl Render for PiliApp {
                         .overflow_hidden()
                         .flex()
                         .child(content_col)
-                        .when(!is_mini, |d| d.child(render_nav_rail(self, cx)))
+                        .when(!is_immersive, |d| d.child(render_nav_rail(self, cx)))
                         .into_any_element(),
                     NavLayout::Left => div()
                         .flex_1()
                         .w_full()
                         .overflow_hidden()
                         .flex()
-                        .when(!is_mini, |d| d.child(render_nav_rail(self, cx)))
+                        .when(!is_immersive, |d| d.child(render_nav_rail(self, cx)))
                         .child(content_col)
                         .into_any_element(),
                 }
@@ -253,12 +267,12 @@ impl Render for PiliApp {
                                 .px(px(16.0))
                                 .py(px(9.0))
                                 .rounded(px(14.0))
-                                .bg(rgba(0x161B26EB))
+                                .bg(rgb(0x242424))
                                 .border_1()
-                                .border_color(t.border_glass)
+                                .border_color(rgb(0x393939))
                                 .shadow_lg()
                                 .text_size(px(12.5))
-                                .text_color(rgb(0xF3F5F8))
+                                .text_color(rgb(0xF2F2F2))
                                 .child(msg),
                         ),
                 )
@@ -556,7 +570,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("PiliNara — Rust + GPUI (Miuix)".into()),
+                title: Some("BiliPaw — Rust + GPUI (Miuix)".into()),
                 appears_transparent: true,
                 traffic_light_position: None,
             }),
@@ -573,7 +587,7 @@ fn main() {
             }
             cx.new(PiliApp::new)
         })
-        .expect("failed to open PiliNara GPUI window");
+        .expect("failed to open BiliPaw GPUI window");
         cx.activate(true);
     });
 }
