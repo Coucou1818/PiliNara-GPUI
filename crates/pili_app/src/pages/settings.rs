@@ -8,7 +8,7 @@ use crate::pages::settings_extra::{
     render_playback_settings,
 };
 use crate::state::{InputTarget, PiliApp, SettingsCategory};
-use crate::theme::{MiuixTheme, ThemeAccent, UpPanelPosition};
+use crate::theme::{MiuixTheme, NavLayout, ThemeAccent, ThemeMode, UpPanelPosition};
 
 /// Settings Center & Rust Acceleration Core Dashboard (1:1 match to Mockup 1).
 pub fn render_settings_page(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
@@ -1013,12 +1013,133 @@ fn render_appearance_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                 .p(px(18.0))
                 .flex()
                 .flex_col()
-                .gap(px(4.0))
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("明暗模式（支持跟随 Windows 系统主题）"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .children(ThemeMode::ALL.into_iter().map(|mode| {
+                                    let active = t.theme_mode == mode;
+                                    div()
+                                        .id(SharedString::from(format!("tmode-{}", mode.label())))
+                                        .h(px(28.0))
+                                        .px(px(11.0))
+                                        .rounded(px(9.0))
+                                        .bg(if active { t.nav_active_bg } else { t.bg_elevated })
+                                        .border_1()
+                                        .border_color(if active {
+                                            t.accent_blue.opacity(0.6)
+                                        } else {
+                                            t.border_subtle
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(11.5))
+                                        .font_weight(if active {
+                                            FontWeight::SEMIBOLD
+                                        } else {
+                                            FontWeight::NORMAL
+                                        })
+                                        .text_color(if active {
+                                            t.nav_active_fg
+                                        } else {
+                                            t.text_secondary
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_theme_mode(mode, cx);
+                                        }))
+                                        .child(mode.label())
+                                })),
+                        ),
+                )
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("主导航停靠位置"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .children(NavLayout::ALL.into_iter().map(|lay| {
+                                    let active = app.nav_layout == lay;
+                                    div()
+                                        .id(SharedString::from(format!("navlay-{}", lay.short_label())))
+                                        .h(px(28.0))
+                                        .px(px(11.0))
+                                        .rounded(px(9.0))
+                                        .bg(if active { t.nav_active_bg } else { t.bg_elevated })
+                                        .border_1()
+                                        .border_color(if active {
+                                            t.accent_blue.opacity(0.6)
+                                        } else {
+                                            t.border_subtle
+                                        })
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(11.5))
+                                        .text_color(if active {
+                                            t.nav_active_fg
+                                        } else {
+                                            t.text_secondary
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_nav_layout(lay, cx);
+                                        }))
+                                        .child(lay.label())
+                                })),
+                        ),
+                )
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                .child(pref_switch_row(
+                    "sw-ambient-bg",
+                    "✿",
+                    "BiliPai 柔雾主题联动渐变背景",
+                    "在窗口底层渲染柔和桃粉与天蓝/主色渐变光晕，搭配半透明毛玻璃面板",
+                    app.anims.switch_val("sw-ambient-bg", t.use_ambient_backdrop),
+                    t,
+                    cx.listener(|this, _, _, cx| this.toggle_ambient_backdrop(cx)),
+                ))
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                .child(pref_switch_row(
+                    "sw-nav-collapse",
+                    "◧",
+                    "折叠侧边导航栏为紧凑图标模式",
+                    "仅显示图标，为视频网格与播放器释放更多横向视野",
+                    app.anims.switch_val("sw-nav-collapse", app.nav_collapsed),
+                    t,
+                    cx.listener(|this, _, _, cx| this.toggle_nav_collapsed(cx)),
+                ))
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
                 .child(pref_switch_row(
                     "sw-dark-mode",
                     "☾",
                     "Miuix 黑曜石暗色模式",
-                    "关闭后切换为 HyperOS 温润浅灰白主题",
+                    "关闭后切换为 HyperOS / BiliPai 柔雾浅色主题",
                     app.anims.switch_val("sw-dark-mode", t.is_dark),
                     t,
                     cx.listener(|this, _, _, cx| this.toggle_theme(cx)),
@@ -1047,7 +1168,22 @@ fn render_appearance_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl 
                         this.save_settings();
                         cx.notify();
                     }),
-                )),
+                ))
+                .when(app.dismiss_login_banner, |d| {
+                    d.child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                        .child(
+                            div()
+                                .id("btn-restore-login-banner")
+                                .py(px(8.0))
+                                .text_size(px(12.0))
+                                .text_color(t.accent_blue)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.restore_login_banner(cx);
+                                }))
+                                .child("↺ 重新显示首页登录引导横幅"),
+                        )
+                }),
         )
         // Blocked UP Management Card (if user blocked any UP via right-click context menu!)
         .when(!app.blocked_ups.is_empty(), |d| {
