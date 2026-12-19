@@ -381,12 +381,7 @@ pub fn render_home_page(
                                     .text_color(t.text_secondary)
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.sort_mode = match this.sort_mode {
-                                            "综合排序" => "最多播放",
-                                            "最多播放" => "最新发布",
-                                            _ => "综合排序",
-                                        };
-                                        cx.notify();
+                                        this.cycle_home_sort(cx);
                                     }))
                                     .child(app.sort_mode),
                             ),
@@ -540,14 +535,13 @@ pub fn render_home_page(
                         let date_text = card.date_text.clone();
                         let duration_text = card.duration_text.clone();
 
-                        div()
+                        miuix_card(t)
                             .id(SharedString::from(format!("video-card-{idx}")))
                             .flex()
                             .flex_col()
                             .gap(px(8.0))
-                            .p(px(6.0))
-                            .rounded(px(16.0))
-                            .hover(|s| s.bg(t.bg_surface.opacity(0.9)))
+                            .p(px(9.0))
+                            .hover(|s| s.bg(t.bg_card_hover).border_color(t.border_glass))
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Right,
@@ -569,22 +563,28 @@ pub fn render_home_page(
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_video_card(idx, cx);
                             }))
-                            // Clean rounded thumbnail with zero cluttered corner pills
+                            // Clean Miuix rounded thumbnail with subtle bottom-right duration pill
                             .child(
                                 div()
+                                    .relative()
                                     .w_full()
-                                    .h(px(156.0))
-                                    .rounded(px(13.0))
+                                    .h(px(164.0))
+                                    .rounded(px(11.0))
                                     .overflow_hidden()
                                     .bg(t.bg_elevated)
-                                    .border_1()
-                                    .border_color(t.border_subtle)
                                     .child(
                                         img(cover)
                                             .w_full()
                                             .h_full()
                                             .opacity(alpha)
                                             .object_fit(ObjectFit::Cover),
+                                    )
+                                    .child(
+                                        div()
+                                            .absolute()
+                                            .right(px(7.0))
+                                            .bottom(px(7.0))
+                                            .child(glass_pill(duration_text.clone(), t, true)),
                                     ),
                             )
                             // 2-line title
