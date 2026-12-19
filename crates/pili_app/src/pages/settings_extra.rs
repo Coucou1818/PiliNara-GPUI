@@ -284,6 +284,172 @@ pub fn render_playback_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> imp
                     }),
                 )),
         )
+        // M5-B Windows Native Desktop Integration (Tray, SMTC, Aero Snap)
+        .child(
+            miuix_card(t)
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .pb(px(4.0))
+                        .text_size(px(14.5))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child("Windows 原生桌面集成"),
+                )
+                .child(switch_row(
+                    "sw-close-tray",
+                    "▤",
+                    "关闭主窗口时最小化到系统托盘",
+                    "隐藏到右下角托盘继续播放「听视频」，右键托盘菜单可恢复或彻底退出",
+                    app.anims.switch_val("sw-close-tray", app.close_to_tray),
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.close_to_tray = !this.close_to_tray;
+                        this.anims.set_switch("sw-close-tray", this.close_to_tray);
+                        this.save_settings();
+                        cx.notify();
+                    }),
+                ))
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                .child(switch_row(
+                    "sw-smtc",
+                    "♪",
+                    "WinRT SMTC 系统媒体控制",
+                    "同步标题/播放状态至 Windows 媒体浮层并响应键盘播放/暂停/上下首媒体键",
+                    app.anims.switch_val("sw-smtc", app.enable_smtc),
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.enable_smtc = !this.enable_smtc;
+                        this.anims.set_switch("sw-smtc", this.enable_smtc);
+                        this.save_settings();
+                        cx.notify();
+                    }),
+                ))
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                .child(switch_row(
+                    "sw-aero-snap",
+                    "⬚",
+                    "无边框窗口 8 向边缘缩放与任务栏安全最大化",
+                    "通过 Win32 SetWindowSubclass 注入（重启窗口完全生效）",
+                    app.anims.switch_val("sw-aero-snap", app.enable_aero_snap),
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.enable_aero_snap = !this.enable_aero_snap;
+                        this.anims.set_switch("sw-aero-snap", this.enable_aero_snap);
+                        this.save_settings();
+                        cx.notify();
+                    }),
+                )),
+        )
+        // M5-D Zero-Copy D3D11 GPU HWND + Anime4K GLSL + libass GPU Danmaku
+        .child(
+            miuix_card(t)
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("D3D11 零拷贝 GPU 渲染与 Anime4K 超分（M5-D）"),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(7.0))
+                                .bg(t.accent_blue_soft)
+                                .font_family(t.font_mono)
+                                .text_size(px(10.5))
+                                .text_color(t.accent_blue)
+                                .child(format!(
+                                    "已内置 {} 个 GLSL 着色器",
+                                    crate::anime4k::count_installed_shaders()
+                                )),
+                        ),
+                )
+                .child(switch_row(
+                    "sw-gpu-hwnd",
+                    "⚡",
+                    "启用原生 Win32 子 HWND 零拷贝渲染（vo=gpu / d3d11）",
+                    "开启后 4K 画面零拷贝直出并解锁 Anime4K GLSL 实时超分与 GPU libass 弹幕（打开弹窗时自动隐藏表面防遮挡）",
+                    app.anims.switch_val("sw-gpu-hwnd", app.enable_gpu_hwnd),
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.toggle_gpu_hwnd_mode(cx);
+                    }),
+                ))
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("Anime4K 实时超分着色器预设"),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .gap(px(8.0))
+                                .children(
+                                    [
+                                        ("off", "关闭超分"),
+                                        ("mode_a_fast", "Mode A 快速（S）"),
+                                        ("mode_a_hq", "Mode A 均衡（M）"),
+                                        ("restore_m", "动画降噪修复（M）"),
+                                    ]
+                                    .into_iter()
+                                    .map(|(preset, label)| {
+                                        let active = app.anime4k_preset == preset;
+                                        pill_chip(
+                                            SharedString::from(format!("a4k-{preset}")),
+                                            label,
+                                            active,
+                                            t,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.set_anime4k_preset(preset, cx);
+                                            }),
+                                        )
+                                    }),
+                                ),
+                        ),
+                )
+                .child(div().w_full().h(px(1.0)).bg(t.border_subtle))
+                .child(switch_row(
+                    "sw-gpu-dm",
+                    "▤",
+                    "GPU 模式下启用 libass 原生弹幕字幕合成",
+                    "零撕裂 120fps 将弹幕渲染进 D3D11 视频表面",
+                    app.anims.switch_val("sw-gpu-dm", app.enable_gpu_danmaku),
+                    t,
+                    cx.listener(|this, _, _, cx| {
+                        this.enable_gpu_danmaku = !this.enable_gpu_danmaku;
+                        this.anims
+                            .set_switch("sw-gpu-dm", this.enable_gpu_danmaku);
+                        this.save_settings();
+                        if this.enable_gpu_danmaku {
+                            this.sync_gpu_danmaku_ass();
+                        }
+                        cx.notify();
+                    }),
+                )),
+        )
 }
 
 /// Settings Sub-Page: 弹幕与防挡 (Pakku, WebMask, Font, Opacity, Speed, Area, Type Toggles, Block Keywords).
@@ -695,6 +861,135 @@ pub fn render_danmaku_settings_full(app: &PiliApp, cx: &mut Context<PiliApp>) ->
                     )
                 }),
         )
+        // M5-C Content Filter Logs Card
+        .child(
+            miuix_card(t)
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(format!("内容过滤与命中日志（{} 条）", app.filter_logs.len())),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.0))
+                                .child(
+                                    div()
+                                        .id("btn-add-video-tag")
+                                        .h(px(26.0))
+                                        .px(px(10.0))
+                                        .rounded(px(8.0))
+                                        .bg(t.nav_active_bg)
+                                        .hover(|s| s.opacity(0.85))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(11.0))
+                                        .text_color(t.nav_active_fg)
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let kw = format!(
+                                                "{}{}",
+                                                this.block_keyword_draft,
+                                                this.block_keyword_marked
+                                            );
+                                            if !kw.trim().is_empty() {
+                                                this.add_blocked_tag(kw, cx);
+                                                this.block_keyword_draft.clear();
+                                                this.block_keyword_marked.clear();
+                                            } else {
+                                                this.show_toast("请先在上方输入框填写要屏蔽的标题词/标签", cx);
+                                            }
+                                        }))
+                                        .child("+ 设为视频屏蔽词"),
+                                )
+                                .when(!app.filter_logs.is_empty(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("btn-clear-filter-logs")
+                                            .text_size(px(11.5))
+                                            .text_color(t.accent_pink)
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.clear_filter_logs(cx);
+                                            }))
+                                            .child("清空日志"),
+                                    )
+                                }),
+                        ),
+                )
+                .when(!app.blocked_tags.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.0))
+                            .children(app.blocked_tags.iter().enumerate().map(|(i, tag)| {
+                                div()
+                                    .id(SharedString::from(format!("vtag-pill-{i}")))
+                                    .px(px(9.0))
+                                    .py(px(3.0))
+                                    .rounded(px(9.0))
+                                    .bg(t.accent_pink.opacity(0.14))
+                                    .border_1()
+                                    .border_color(t.accent_pink.opacity(0.4))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(5.0))
+                                    .text_size(px(11.5))
+                                    .text_color(t.text_primary)
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.remove_blocked_tag(i, cx);
+                                    }))
+                                    .child(format!("#{tag}"))
+                                    .child(div().text_color(t.accent_pink).child("×"))
+                            })),
+                    )
+                })
+                .when(app.filter_logs.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(t.text_muted)
+                            .child("暂无屏蔽命中记录。在卡片右键屏蔽 UP 主或添加屏蔽关键词后将自动记录。"),
+                    )
+                })
+                .children(app.filter_logs.iter().take(12).map(|log| {
+                    div()
+                        .px(px(10.0))
+                        .py(px(6.0))
+                        .rounded(px(9.0))
+                        .bg(t.bg_elevated)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(8.0))
+                        .text_size(px(11.5))
+                        .child(
+                            div()
+                                .text_color(t.text_primary)
+                                .child(format!("[{}] {}", log.kind, log.target)),
+                        )
+                        .child(
+                            div()
+                                .font_family(t.font_mono)
+                                .text_color(t.text_muted)
+                                .child(log.reason.clone()),
+                        )
+                })),
+        )
 }
 
 /// Settings Sub-Page: 缓存与导出
@@ -861,22 +1156,155 @@ pub fn render_cache_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl I
                         ),
                 ),
         )
+        // M5-B Portable Storage Status + M5-C Local ZIP & WebDAV Backup
+        .child(
+            miuix_card(t)
+                .p(px(18.0))
+                .flex()
+                .flex_col()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_size(px(14.5))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child("配置备份（ZIP / WebDAV）与便携存储"),
+                        )
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(2.0))
+                                .rounded(px(7.0))
+                                .bg(t.accent_blue_soft)
+                                .font_family(t.font_mono)
+                                .text_size(px(10.5))
+                                .text_color(t.accent_blue)
+                                .child(if crate::theme::is_portable_mode() {
+                                    "便携模式 (exe/data)"
+                                } else {
+                                    "标准模式 (%LOCALAPPDATA%)"
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .font_family(t.font_mono)
+                        .text_size(px(11.0))
+                        .text_color(t.text_muted)
+                        .child(format!(
+                            "当前配置目录：{}",
+                            crate::theme::storage_dir().display()
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(
+                            div()
+                                .id("btn-zip-export")
+                                .h(px(34.0))
+                                .px(px(14.0))
+                                .rounded(px(10.0))
+                                .bg(t.accent_blue)
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xFFFFFF))
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.export_local_zip_backup(cx);
+                                }))
+                                .child("导出 ZIP 备份"),
+                        )
+                        .child(
+                            div()
+                                .id("btn-zip-import")
+                                .h(px(34.0))
+                                .px(px(14.0))
+                                .rounded(px(10.0))
+                                .bg(t.bg_elevated)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .hover(|s| s.bg(t.bg_card_hover))
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .text_color(t.text_primary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.import_local_zip_backup(cx);
+                                }))
+                                .child("从 ZIP 恢复"),
+                        )
+                        .child(
+                            div()
+                                .id("btn-webdav-up")
+                                .h(px(34.0))
+                                .px(px(14.0))
+                                .rounded(px(10.0))
+                                .bg(t.bg_elevated)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .hover(|s| s.bg(t.bg_card_hover))
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .text_color(t.text_secondary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.run_webdav_upload(cx);
+                                }))
+                                .child("☁ 上传 WebDAV"),
+                        )
+                        .child(
+                            div()
+                                .id("btn-webdav-dl")
+                                .h(px(34.0))
+                                .px(px(14.0))
+                                .rounded(px(10.0))
+                                .bg(t.bg_elevated)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .hover(|s| s.bg(t.bg_card_hover))
+                                .flex()
+                                .items_center()
+                                .text_size(px(12.0))
+                                .text_color(t.text_secondary)
+                                .cursor_pointer()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.run_webdav_download(cx);
+                                }))
+                                .child("☁ 拉取 WebDAV"),
+                        ),
+                ),
+        )
 }
 
 /// Settings Sub-Page: 关于 + Full Shortcut Cheat-Sheet + GitHub Release Checker
 pub fn render_about_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl IntoElement {
     let t = &app.theme;
-    let shortcuts: [(&'static str, &'static str); 10] = [
+    let shortcuts: [(&'static str, &'static str); 12] = [
         ("Ctrl + K", "全局命令面板：搜索全站视频或粘贴 BV 号极速空降"),
-        ("Space", "播放 / 暂停（剧场 & 直播间）"),
+        ("Space", "播放 / 暂停（剧场、听视频 & 直播间）"),
         ("← / →", "快退 / 快进 5 秒"),
+        ("Shift + ← / →", "快退 / 快进 10 秒"),
+        ("0 ~ 9", "按 0% ~ 90% 百分比精确跳转进度"),
         ("长按 →", "临时开启 2.5x 倍速快进，松手瞬间恢复原倍速"),
         ("↑ / ↓ / 滚轮", "精细调节音量增益（0% ~ 400% + alimiter 防削波）"),
         ("M", "静音 / 取消静音"),
         ("D", "一键开关屏幕弹幕"),
         ("W", "切换宽屏剧场模式 / 右侧检查器"),
-        ("F / 双击画面", "切换沉浸全屏模式"),
-        ("Alt + P / [ / ]", "切换迷你小窗模式 · 上一集 / 下一集"),
+        ("F / Enter / 双击", "切换沉浸全屏模式"),
+        ("Alt + P / [ / ]", "切换置顶迷你画中画 · 上一集 / 下一集"),
     ];
 
     div()
@@ -900,7 +1328,7 @@ pub fn render_about_settings(app: &PiliApp, cx: &mut Context<PiliApp>) -> impl I
                         .text_size(px(24.0))
                         .font_weight(FontWeight::BOLD)
                         .text_color(t.text_primary)
-                        .child("PiliNara-GPUI · M4 旗舰版"),
+                        .child("PiliNara-GPUI · M5 液态玻璃旗舰版"),
                 ),
         )
         .child(
