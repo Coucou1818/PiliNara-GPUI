@@ -75,6 +75,11 @@ static CHILD_VIDEO_HWND: AtomicIsize = AtomicIsize::new(0);
 static TRAY_HWND: AtomicIsize = AtomicIsize::new(0);
 static SUBCLASS_INSTALLED: AtomicBool = AtomicBool::new(false);
 static TRAY_STARTED: AtomicBool = AtomicBool::new(false);
+static FULLSCREEN_HINT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_fullscreen_hint(enabled: bool) {
+    FULLSCREEN_HINT.store(enabled, Ordering::Release);
+}
 static SAVED_PLACEMENT: Mutex<Option<(RECT, bool)>> = Mutex::new(None);
 static CMD_QUEUE: OnceLock<Mutex<VecDeque<NativeCommand>>> = OnceLock::new();
 static SMTC_STATE: OnceLock<Mutex<Option<SmtcHandle>>> = OnceLock::new();
@@ -258,12 +263,16 @@ unsafe extern "system" fn aero_snap_proc(
                     ..Default::default()
                 };
                 if GetMonitorInfoW(mon, &mut mi).as_bool() {
-                    let work = mi.rcWork;
+                    let target = if FULLSCREEN_HINT.load(Ordering::Acquire) {
+                        mi.rcMonitor
+                    } else {
+                        mi.rcWork
+                    };
                     let monitor = mi.rcMonitor;
-                    (*mmi).ptMaxPosition.x = work.left - monitor.left;
-                    (*mmi).ptMaxPosition.y = work.top - monitor.top;
-                    (*mmi).ptMaxSize.x = work.right - work.left;
-                    (*mmi).ptMaxSize.y = work.bottom - work.top;
+                    (*mmi).ptMaxPosition.x = target.left - monitor.left;
+                    (*mmi).ptMaxPosition.y = target.top - monitor.top;
+                    (*mmi).ptMaxSize.x = target.right - target.left;
+                    (*mmi).ptMaxSize.y = target.bottom - target.top;
                 }
             }
             ret
@@ -321,7 +330,7 @@ fn ensure_tray_thread() {
         .name("pili-tray-loop".into())
         .spawn(|| unsafe {
             let hinst = GetModuleHandleW(None).unwrap_or_default();
-            let class_name = w!("PiliNaraGpuTrayClass");
+            let class_name = w!("BiliPawGpuTrayClass");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(tray_wnd_proc),
                 hInstance: hinst.into(),
@@ -332,7 +341,7 @@ fn ensure_tray_thread() {
             let Ok(hwnd) = CreateWindowExW(
                 Default::default(),
                 class_name,
-                w!("PiliNaraTrayHost"),
+                w!("BiliPawTrayHost"),
                 WS_OVERLAPPEDWINDOW,
                 0,
                 0,
@@ -356,7 +365,7 @@ fn ensure_tray_thread() {
                 hIcon: LoadIconW(None, IDI_APPLICATION).unwrap_or_default(),
                 ..Default::default()
             };
-            set_nid_tip(&mut nid, "PiliNara — Rust + GPUI");
+            set_nid_tip(&mut nid, "BiliPaw — Rust + GPUI");
             let _ = Shell_NotifyIconW(NIM_ADD, &nid);
 
             let mut msg = MSG::default();
@@ -422,7 +431,7 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         if ev == WM_RBUTTONUP {
             if let Ok(menu) = CreatePopupMenu() {
-                let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_SHOW, w!("显示 PiliNara 主窗口"));
+                let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_SHOW, w!("显示 BiliPaw 主窗口"));
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
                 let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_PLAY_PAUSE, w!("播放 / 暂停"));
                 let _ = AppendMenuW(menu, MF_STRING, CMD_TRAY_PREV, w!("上一条 / 上一集"));
@@ -578,7 +587,7 @@ pub fn ensure_video_child_hwnd() -> Option<isize> {
     }
     unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
-        let class_name = w!("PiliNaraMpvChildClass");
+        let class_name = w!("BiliPawMpvChildClass");
         let wc = WNDCLASSW {
             lpfnWndProc: Some(video_child_wnd_proc),
             hInstance: hinst.into(),
@@ -590,7 +599,7 @@ pub fn ensure_video_child_hwnd() -> Option<isize> {
         let Ok(child) = CreateWindowExW(
             Default::default(),
             class_name,
-            w!("PiliNaraMpvSurface"),
+            w!("BiliPawMpvSurface"),
             WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
             0,
             0,

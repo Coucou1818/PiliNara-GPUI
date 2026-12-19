@@ -121,18 +121,19 @@ impl ThemeAccent {
 
     pub fn primary_hex(self) -> u32 {
         match self {
-            Self::ClassicBlue => 0x2B7FFF,
-            Self::SakuraPink => 0xFB7299,
-            Self::SkyBlue => 0x0EA5E9,
-            Self::MintGreen => 0x10B981,
-            Self::DreamPurple => 0x8B5CF6,
-            Self::VibrantOrange => 0xF97316,
-            Self::CoralRed => 0xF43F5E,
-            Self::JadeCyan => 0x06B6D4,
-            Self::IndigoSky => 0x4F46E5,
-            Self::AmberGold => 0xEAB308,
-            Self::NebulaViolet => 0xA855F7,
-            Self::MistSlate => 0x64748B,
+            // Official Miuix default primary blue (#3482FF / #277AF7) & BiliPai curated seed palette
+            Self::ClassicBlue => 0x3482FF,
+            Self::SakuraPink => 0xFA7298,
+            Self::SkyBlue => 0x00A1D6,
+            Self::MintGreen => 0x34C759,
+            Self::DreamPurple => 0xAF52DE,
+            Self::VibrantOrange => 0xFF5722,
+            Self::CoralRed => 0xFF6B6B,
+            Self::JadeCyan => 0x00BFA5,
+            Self::IndigoSky => 0x5856D6,
+            Self::AmberGold => 0xFFC107,
+            Self::NebulaViolet => 0x9C27B0,
+            Self::MistSlate => 0x607D8B,
         }
     }
 
@@ -192,7 +193,7 @@ impl UpPanelPosition {
 }
 
 /// Returns portable storage directory: uses `<exe_dir>/data` when `<exe_dir>/data` or `<exe_dir>/.portable` exists,
-/// otherwise falls back to `%LOCALAPPDATA%\PiliNara-GPUI`.
+/// otherwise uses `%LOCALAPPDATA%\BiliPaw` (seamlessly migrating existing settings/notes from `PiliNara-GPUI` if present).
 pub fn storage_dir() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -207,8 +208,20 @@ pub fn storage_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(|_| std::env::temp_dir());
-    let dir = base.join("PiliNara-GPUI");
-    let _ = std::fs::create_dir_all(&dir);
+    let dir = base.join("BiliPaw");
+    if !dir.exists() {
+        let _ = std::fs::create_dir_all(&dir);
+        let legacy = base.join("PiliNara-GPUI");
+        if legacy.is_dir() {
+            for fname in ["settings.json", "session.json", "notes.json", "filter_logs.json"] {
+                let src = legacy.join(fname);
+                let dst = dir.join(fname);
+                if src.exists() && !dst.exists() {
+                    let _ = std::fs::copy(src, dst);
+                }
+            }
+        }
+    }
     dir
 }
 
@@ -234,7 +247,7 @@ pub struct PersistedSettings {
     pub nav_layout: NavLayout,
     #[serde(default = "default_false")]
     pub nav_collapsed: bool,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub use_ambient_backdrop: bool,
     #[serde(default = "default_false")]
     pub dismiss_login_banner: bool,
@@ -250,7 +263,7 @@ pub struct PersistedSettings {
     pub volume_pct: f64,
     #[serde(default = "default_norm_mode")]
     pub norm_mode: String,
-    #[serde(default = "default_true")]
+    #[serde(default = "default_false")]
     pub liquid_tint: bool,
     #[serde(default = "default_up_panel_pos")]
     pub dynamic_up_panel_pos: UpPanelPosition,
@@ -379,7 +392,7 @@ impl Default for PersistedSettings {
             accent: ThemeAccent::ClassicBlue,
             nav_layout: NavLayout::Left,
             nav_collapsed: false,
-            use_ambient_backdrop: true,
+            use_ambient_backdrop: false,
             dismiss_login_banner: false,
             enable_danmaku_merge: true,
             show_hud_pill: true,
@@ -387,7 +400,7 @@ impl Default for PersistedSettings {
             concurrency: 4,
             volume_pct: 100.0,
             norm_mode: "dynaudnorm_boost".into(),
-            liquid_tint: true,
+            liquid_tint: false,
             dynamic_up_panel_pos: UpPanelPosition::Top,
             hwdec_mode: "d3d11va-copy".into(),
             preferred_qn: 120,
@@ -508,17 +521,22 @@ impl MiuixTheme {
         liquid_tint: bool,
         use_ambient_backdrop: bool,
     ) -> Self {
-        let primary: Hsla = rgb(accent.primary_hex()).into();
+        let primary: Hsla = if is_dark && accent == ThemeAccent::ClassicBlue {
+            rgb(0x277AF7).into() // Official compose-miuix-ui/miuix darkColorScheme primary
+        } else {
+            rgb(accent.primary_hex()).into()
+        };
         let secondary: Hsla = rgb(accent.secondary_hex()).into();
-        let primary_soft = primary.opacity(if is_dark { 0.19 } else { 0.12 });
+        let primary_soft = primary.opacity(if is_dark { 0.18 } else { 0.12 });
 
         if is_dark {
-            let base_canvas: Hsla = rgb(0x0E1015).into();
-            let base_surface: Hsla = rgba(0x14171FED).into();
-            let base_card: Hsla = rgba(0x1A1E27E6).into();
-            let base_hover: Hsla = rgb(0x232834).into();
-            let base_elevated: Hsla = rgb(0x222733).into();
-            let tint = if liquid_tint { 0.05 } else { 0.0 };
+            // Pure neutral HyperOS Miuix (compose-miuix-ui/miuix Colors.kt) + BiliPai Dark tokens (ZERO purple tint!)
+            let base_canvas: Hsla = rgb(0x0D0D0D).into();   // BiliPai DarkBackground / pure OLED neutral
+            let base_surface: Hsla = rgb(0x161616).into();  // Pure dark rail/bar container
+            let base_card: Hsla = rgb(0x242424).into();     // Official Miuix dark surfaceContainer (#242424)
+            let base_hover: Hsla = rgb(0x2D2D2D).into();    // Official Miuix dark surfaceContainerHighest (#2D2D2D)
+            let base_elevated: Hsla = rgb(0x292929).into(); // Official Miuix dark surfaceContainerHigh (#292929)
+            let tint = if liquid_tint { 0.03 } else { 0.0 };
 
             Self {
                 is_dark: true,
@@ -526,41 +544,42 @@ impl MiuixTheme {
                 accent,
                 liquid_tint,
                 use_ambient_backdrop,
-                bg_canvas: lerp_hsla(base_canvas, primary, tint * 0.55),
-                ambient_left: lerp_hsla(rgb(0x1C1420).into(), rgb(0xFB7299).into(), 0.06),
-                ambient_right: lerp_hsla(rgb(0x101826).into(), secondary, 0.09),
-                bg_surface: lerp_hsla(base_surface, primary, tint * 0.8),
-                bg_card: lerp_hsla(base_card, primary, tint * 0.7),
-                bg_card_hover: lerp_hsla(base_hover, primary, if liquid_tint { 0.11 } else { 0.0 }),
-                bg_elevated: lerp_hsla(base_elevated, primary, tint * 0.85),
-                bg_glass: rgba(0x161922E0).into(),
-                nav_active_bg: lerp_hsla(rgba(0x2B3344D9).into(), primary, 0.24),
-                nav_active_fg: lerp_hsla(rgb(0xF3F5F8).into(), secondary, 0.25),
-                border_subtle: rgba(0xFFFFFF12).into(),
+                bg_canvas: lerp_hsla(base_canvas, primary, tint * 0.4),
+                ambient_left: rgb(0x0D0D0D).into(),
+                ambient_right: lerp_hsla(rgb(0x141414).into(), primary, 0.04),
+                bg_surface: lerp_hsla(base_surface, primary, tint * 0.5),
+                bg_card: lerp_hsla(base_card, primary, tint * 0.5),
+                bg_card_hover: lerp_hsla(base_hover, primary, if liquid_tint { 0.06 } else { 0.0 }),
+                bg_elevated: lerp_hsla(base_elevated, primary, tint * 0.5),
+                bg_glass: rgb(0x1F1F1F).into(),
+                // Official Miuix tertiaryContainer / onTertiaryContainer active pill
+                nav_active_bg: lerp_hsla(rgb(0x242424).into(), primary, 0.22),
+                nav_active_fg: lerp_hsla(rgb(0xFFFFFF).into(), primary, 0.35),
+                border_subtle: rgb(0x2E2E2E).into(),
                 border_glass: if liquid_tint {
-                    lerp_hsla(rgba(0xFFFFFF22).into(), primary, 0.25)
+                    lerp_hsla(rgb(0x393939).into(), primary, 0.22)
                 } else {
-                    rgba(0xFFFFFF20).into()
+                    rgb(0x393939).into() // Official Miuix dark dividerLine
                 },
-                text_primary: rgb(0xF3F5F8).into(),
-                text_secondary: rgb(0xA4ACB9).into(),
-                text_muted: rgb(0x707887).into(),
+                text_primary: rgb(0xF2F2F2).into(),   // Official Miuix dark onSurface
+                text_secondary: rgb(0xB0B0B0).into(), // BiliPai TextSecondaryDark
+                text_muted: rgb(0x737373).into(),     // Official Miuix dark onSurfaceContainerVariant
                 accent_blue: primary,
                 accent_blue_soft: primary_soft,
                 accent_cyan: secondary,
-                accent_green: rgb(0x22C55E).into(),
-                accent_green_soft: rgba(0x22C55E24).into(),
-                accent_pink: rgb(0xFB7299).into(),
-                switch_off: rgb(0x323744).into(),
+                accent_green: rgb(0x34C759).into(),
+                accent_green_soft: rgba(0x34C75924).into(),
+                accent_pink: rgb(0xFA7298).into(),
+                switch_off: rgb(0x505050).into(),     // Official Miuix dark secondary (Switch unchecked track)
                 font_sans: "Microsoft YaHei UI",
                 font_mono: "Cascadia Mono",
             }
         } else {
-            // Soft BiliPai pastel peach/pink -> sky blue frosted light palette!
-            let base_canvas: Hsla = rgb(0xF2F5FA).into();
-            let base_hover: Hsla = rgb(0xEDF2F9).into();
-            let base_elevated: Hsla = rgb(0xEEF2F7).into();
-            let tint = if liquid_tint { 0.045 } else { 0.0 };
+            // Pure neutral HyperOS Miuix Light (compose-miuix-ui/miuix Colors.kt)
+            let base_canvas: Hsla = rgb(0xF7F7F7).into();   // Official Miuix light surface (#F7F7F7)
+            let base_hover: Hsla = rgb(0xF0F0F0).into();    // Official Miuix light surfaceContainerHigh (#F0F0F0)
+            let base_elevated: Hsla = rgb(0xF0F0F0).into(); // Official Miuix light secondaryContainer (#F0F0F0)
+            let tint = if liquid_tint { 0.03 } else { 0.0 };
 
             Self {
                 is_dark: false,
@@ -568,32 +587,33 @@ impl MiuixTheme {
                 accent,
                 liquid_tint,
                 use_ambient_backdrop,
-                bg_canvas: lerp_hsla(base_canvas, primary, tint),
-                ambient_left: lerp_hsla(rgb(0xF7ECEF).into(), rgb(0xFB7299).into(), 0.08),
-                ambient_right: lerp_hsla(rgb(0xE8F1FB).into(), primary, 0.09),
-                bg_surface: rgba(0xFFFFFFD8).into(),
-                bg_card: rgba(0xFFFFFFE8).into(),
-                bg_card_hover: lerp_hsla(base_hover, primary, if liquid_tint { 0.08 } else { 0.0 }),
-                bg_elevated: lerp_hsla(base_elevated, primary, tint * 0.9),
-                bg_glass: rgba(0xFFFFFFE2).into(),
-                nav_active_bg: lerp_hsla(rgba(0xDCE4F0E0).into(), primary, 0.14),
-                nav_active_fg: lerp_hsla(rgb(0x1E2A3A).into(), primary, 0.55),
-                border_subtle: rgba(0x0F172A12).into(),
+                bg_canvas: lerp_hsla(base_canvas, primary, tint * 0.6),
+                ambient_left: rgb(0xF7F7F7).into(),
+                ambient_right: lerp_hsla(rgb(0xF2F4F8).into(), primary, 0.04),
+                bg_surface: rgb(0xFFFFFF).into(),     // Pure crisp Miuix white
+                bg_card: rgb(0xFFFFFF).into(),        // Official Miuix light surfaceContainer (#FFFFFF)
+                bg_card_hover: lerp_hsla(base_hover, primary, if liquid_tint { 0.05 } else { 0.0 }),
+                bg_elevated: lerp_hsla(base_elevated, primary, tint * 0.5),
+                bg_glass: rgb(0xFFFFFF).into(),
+                // Official Miuix light tertiaryContainer (#EAF2FF) / primary (#3482FF)
+                nav_active_bg: lerp_hsla(rgb(0xFFFFFF).into(), primary, 0.13),
+                nav_active_fg: primary,
+                border_subtle: rgb(0xE8E8E8).into(),  // Official Miuix surfaceContainerHighest
                 border_glass: if liquid_tint {
-                    lerp_hsla(rgba(0x0F172A1C).into(), primary, 0.24)
+                    lerp_hsla(rgb(0xD9D9D9).into(), primary, 0.25)
                 } else {
-                    rgba(0x0F172A1A).into()
+                    rgb(0xDCDCDC).into()              // Official Miuix light outline/dividerLine
                 },
-                text_primary: rgb(0x171D26).into(),
-                text_secondary: rgb(0x4E5A6B).into(),
-                text_muted: rgb(0x7F8A9C).into(),
+                text_primary: rgb(0x18191C).into(),   // BiliPai TextPrimary
+                text_secondary: rgb(0x61666D).into(), // BiliPai TextSecondary
+                text_muted: rgb(0x959595).into(),     // Official Miuix onSurfaceContainerVariant
                 accent_blue: primary,
                 accent_blue_soft: primary_soft,
                 accent_cyan: secondary,
-                accent_green: rgb(0x16A34A).into(),
-                accent_green_soft: rgba(0x16A34A1E).into(),
-                accent_pink: rgb(0xFB7299).into(),
-                switch_off: rgb(0xCBD5E1).into(),
+                accent_green: rgb(0x34C759).into(),
+                accent_green_soft: rgba(0x34C7591E).into(),
+                accent_pink: rgb(0xFA7298).into(),
+                switch_off: rgb(0xE6E6E6).into(),     // Official Miuix light secondary (Switch unchecked track)
                 font_sans: "Microsoft YaHei UI",
                 font_mono: "Cascadia Mono",
             }
